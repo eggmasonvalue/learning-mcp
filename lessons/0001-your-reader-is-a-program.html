@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lesson 1 · Your reader is a program</title>
+<link rel="stylesheet" href="../assets/course.css">
+</head>
+<body>
+<main>
+<nav aria-label="Course navigation"><a href="../index.html">Course home</a></nav>
+
+<header class="lesson-head">
+  <p class="kicker">Lesson 1 · MCP for agent-first architects</p>
+  <h1>Your reader is a program</h1>
+  <p class="subtitle">Upgrading "MCP is the CLI of harnesses" for a world of code mode and deferred loading.</p>
+</header>
+
+<div class="objective"><b>The win:</b> you'll be able to look at any tool definition and predict whether a code-mode harness like pi will <em>find</em> it, <em>call</em> it correctly, and <em>compose</em> its output, and redesign it when it won't. About 15 minutes.</div>
+
+<h2>Your starting model is mostly right</h2>
+
+<p>You said MCP is how you wrap functionality so a harness can run it as a tool, the way you'd wrap it in a CLI to run it from bash. That's the right <em>role</em>: MCP is a product interface whose user is an agent. What needs updating is your picture of <em>who reads the interface</em>.</p>
+
+<p class="has-note">A model using a CLI composes with bash: pipes, loops, <code>jq</code>, all over <em>text streams</em> whose shape it learns from <code>--help</code> prose. In a code-mode harness, your MCP server is read by a <strong>program the model writes</strong>, which composes over <em>typed values</em> whose shape is published as a schema. Pi exposes MCP tools inside a JavaScript sandbox. The model searches for tools, then writes a script that calls them like functions, and only the script's return value reaches its context.<span class="sidenote">Pi's view, in their words: MCP "should be much closer to OpenAPI with intelligent tool discovery … tools should return structured data and tools should be discoverable by their documentation and description." <a href="https://earendil.com/posts/you-said-no-mcp/">Earendil</a></span></p>
+
+<p>So the better analogy is that <strong>an MCP server is a library with a searchable manual</strong>, and the code calling it was written by a model that has read only the parts of the manual it searched for.</p>
+
+<h2>Three primitives, three controllers</h2>
+
+<p>The spec defines three things a server can offer. The useful way to tell them apart is <em>who decides when each one is used</em> (<a href="https://modelcontextprotocol.io/specification/2026-07-28/server">spec: server overview</a>):</p>
+
+<table>
+  <tr><th>Primitive</th><th>Who decides</th><th>Agent-first reading</th></tr>
+  <tr><td><strong>Tool</strong></td><td>The model</td><td>Your main surface. Everything the agent can <em>do</em> or <em>ask</em> on its own goes here.</td></tr>
+  <tr><td><strong>Resource</strong></td><td>The host application</td><td>Data addressed by URI (files, history, captures). The host decides how it's surfaced. Pi exposes resources to the model through generic <code>list_mcp_resources</code>/<code>read_mcp_resource</code> tools (<a href="https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/mcp.md">pi docs</a>), but other hosts may only show them in a picker.</td></tr>
+  <tr><td><strong>Prompt</strong></td><td>The human</td><td>Slash-command-style templates. For people steering agents, not for agents.</td></tr>
+</table>
+
+<p>Your rule that agents should get "the exact capabilities if not more" therefore translates to: <strong>if a capability exists only as a resource or a prompt, whether an agent can use it on its own depends on the host.</strong> Agent-first servers put their capability surface in tools, and use resources for data that tools point at.</p>
+
+<h2>The four moments a tool must survive</h2>
+
+<p>Under deferred loading and code mode, every tool goes through four moments. Each one is governed by a different part of the tool definition (<a href="https://modelcontextprotocol.io/specification/2026-07-28/server/tools">spec: tools</a>):</p>
+
+<table>
+  <tr><th>Moment</th><th>What happens</th><th>Governed by</th></tr>
+  <tr><td>1. Found</td><td>The model calls <code>search("…")</code>. The harness ranks the catalog, e.g. OpenCode with field-weighted BM25 (<a href="https://anoma.ly/notes/codemode/">Anomaly</a>).</td><td><code>name</code>, <code>description</code></td></tr>
+  <tr><td>2. Called</td><td>The model writes <code>await tools.x({...})</code> from the schema it just read.</td><td><code>inputSchema</code></td></tr>
+  <tr><td>3. Composed</td><td>The script filters, joins and loops over the result <em>in code</em>.</td><td><code>outputSchema</code>, <code>structuredContent</code></td></tr>
+  <tr><td>4. Recovered</td><td>Something fails, and the model has to understand why in order to retry.</td><td><code>isError</code> + an actionable message</td></tr>
+</table>
+
+<div class="callout">
+<p><strong>The key consequence:</strong> in a dump-everything-into-context harness, a tool that returns prose is fine, because the model reads it. In code mode, prose is a <em>parse error waiting to happen</em>: the script has to regex its way to the number it needs. Anthropic's example is a 10,000-row sheet that gets filtered in the sandbox so the model sees only 5 rows (<a href="https://www.anthropic.com/engineering/code-execution-with-mcp">Anthropic</a>). That only works when the data arrives as data.</p>
+</div>
+
+<p>The spec supports this directly. Declare an <code>outputSchema</code> and return matching <code>structuredContent</code>, plus serialized text for older clients. The input schema is the parameter list and the output schema is the return type, so the tool becomes a typed function signature.</p>
+
+<h2>One more thing that's different now: no sessions</h2>
+
+<p>Since spec <code>2026-07-28</code>, MCP is stateless. There's no handshake and no session, and every request stands alone (<a href="https://blog.modelcontextprotocol.io/posts/2026-07-28/">MCP blog</a>). If your capability needs state across calls, such as an open debug session or a cart, the server mints a <strong>handle</strong> and the model passes it back as an argument. That's visible state the model can carry, not state hidden in the transport. A later lesson covers this in depth. For now, just don't design anything that assumes a connection remembers you.</p>
+
+<h2>Check yourself</h2>
+<p>Answer from memory, without scrolling up.</p>
+
+<div class="quiz" data-quiz="q1"></div>
+<noscript><p>JavaScript is required for this quiz.</p></noscript>
+<script type="application/json" id="q1">
+{ "questions": [
+  { "stem": "A human types /flash-firmware in pi to start a guided flashing flow your server defines. Which primitive is that?",
+    "options": ["A prompt, because the user chooses it", "A tool, because the model invokes it", "A resource, because the host attaches it"],
+    "answer": 0,
+    "feedback": ["Prompts are user-controlled templates, the slash-command shape.", "Tools are model-controlled; here a human made the choice.", "Resources are context the host attaches, not flows a user starts."] },
+  { "stem": "A code-mode script calls three of your tools. What enters the model's context?",
+    "options": ["Every tool result, appended in call order", "Only the value the script finally returns", "The tool schemas plus each raw result"],
+    "answer": 1,
+    "feedback": ["That's direct tool calling; code mode keeps intermediates in the sandbox.", "Intermediate results stay in the sandbox; only the return value comes back.", "Schemas enter only when searched for; raw results stay in the sandbox."] },
+  { "stem": "Your bench-PSU tool returns only the text \"Output 3.30V, 0.42A, OK\". What's the main problem in a code-mode harness?",
+    "options": ["The model cannot read text content at all", "Text results are rejected by the MCP protocol", "The script must parse prose to get numbers"],
+    "answer": 2,
+    "feedback": ["Models read text fine; the reader here is the script.", "Text content is perfectly valid MCP; it just doesn't compose well.", "Without structuredContent the script has to regex its way to 0.42."] },
+  { "stem": "Under deferred loading, what mostly decides whether the agent ever discovers your tool?",
+    "options": ["The order the server lists its tools in", "How well name and description match its searches", "Whether the tool declares an output schema field"],
+    "answer": 1,
+    "feedback": ["Deterministic order helps caching, not discovery.", "Search ranks on name and description, so your docs are your discoverability.", "outputSchema matters at the compose moment, not at the found moment."] },
+  { "stem": "Your debug-probe server needs open-session, read-memory, close-session. How does state carry across calls under 2026-07-28?",
+    "options": ["Rely on the session id the transport keeps", "Stash it inside the initialize handshake's capability object", "Return a handle the model passes back explicitly"],
+    "answer": 2,
+    "feedback": ["Mcp-Session-Id was removed; the protocol has no sessions now.", "The initialize handshake no longer exists in 2026-07-28.", "Server-minted handles are the recommended pattern for cross-call state."] }
+]}
+</script>
+
+<h2>Design exercise: the lab bench on your tailnet</h2>
+
+<p>An agent wrote this for a machine on your tailnet that controls a bench power supply and a logic analyser. It works in Claude Desktop. Your job is to make it great in pi.</p>
+
+<pre><code>{
+  "name": "bench",
+  "description": "Controls the lab bench.",
+  "inputSchema": {
+    "type": "object",
+    "properties": {
+      "command": { "type": "string",
+                   "description": "e.g. 'psu set 3.3', 'psu read', 'la capture 2s'" }
+    }
+  }
+}
+// returns: { "content": [{ "type": "text",
+//   "text": "PSU ch1: 3.30 V / 0.42 A, OVP armed. Capture saved to /tmp/cap_0193.sr" }] }</code></pre>
+
+<p><strong>Your task:</strong> before opening the model answer, write down:</p>
+<ol>
+  <li>Which of the four moments (found, called, composed, recovered) this tool fails, and why for each.</li>
+  <li>A redesigned surface: tool names, a one-line description for each, the key input fields, and what each returns.</li>
+  <li>One thing about the capture file that's wrong for an agent sitting on <em>another machine</em>.</li>
+</ol>
+<p>Paste your answer to me in chat. I'll critique it, and that critique will steer Lesson 2.</p>
+
+<details class="reveal">
+<summary>Model answer (open only after writing yours)</summary>
+<p><strong>Failures.</strong> <em>Found:</em> "Controls the lab bench" contains none of the words an agent would search for (voltage, current, power supply, logic analyser, capture). <em>Called:</em> a free-text <code>command</code> is a CLI smuggled inside JSON. The schema can't validate it, and the model has to guess the grammar from three examples. <em>Composed:</em> prose output, so the script parses "0.42 A". <em>Recovered:</em> nothing defines how a bad command fails.</p>
+<p><strong>Sketch of a redesign</strong> (one reasonable option, not the only one):</p>
+<table>
+  <tr><th>Tool</th><th>Inputs</th><th>Returns (structured)</th></tr>
+  <tr><td><code>psu_set_output</code>: "Set bench power supply channel voltage and current limit"</td><td><code>channel</code> (int, enum 1–2), <code>volts</code> (number, 0–30), <code>current_limit_amps</code></td><td><code>{channel, volts_set, current_limit_amps, output_enabled}</code></td></tr>
+  <tr><td><code>psu_read</code>: "Measure actual voltage and current drawn on a power supply channel"</td><td><code>channel</code></td><td><code>{volts, amps, ovp_armed, mode: "CV"|"CC"}</code></td></tr>
+  <tr><td><code>logic_capture</code>: "Capture digital signals on logic analyser channels for a duration"</td><td><code>duration_ms</code>, <code>channels</code>, <code>sample_rate_hz</code></td><td><code>{capture_id, samples, duration_ms}</code> as a handle, plus a resource link</td></tr>
+</table>
+<p>Out-of-range voltage → <code>isError: true</code> with "volts 45 exceeds channel 1 max of 30 V". The model can fix that.</p>
+<p><strong>The file path.</strong> <code>/tmp/cap_0193.sr</code> is a path on the <em>server's</em> disk, which means nothing to an agent on another tailnet machine. Return a handle (<code>capture_id</code>) and let the agent fetch or decode through the server, e.g. a <code>logic_decode(capture_id, protocol: "i2c")</code> tool or a resource link. That previews Lessons 3–4.</p>
+<p>Notice the open question you probably hit: <em>three tools, or thirty, or two generic <code>search</code>/<code>execute</code> tools like Cloudflare's?</em> That granularity question is Lesson 2.</p>
+</details>
+
+<h2>Read next</h2>
+<ul class="next-steps">
+  <li><strong>Primary source:</strong> <a href="https://modelcontextprotocol.io/specification/2026-07-28/server/tools">MCP spec 2026-07-28, Tools</a> (local clone only: <code>source-materials/modelcontextprotocol/docs/specification/2026-07-28/server/tools.mdx</code>). Read "Data Types", "Stateful Tools" and "Error Handling" and skip the rest.</li>
+  <li>Then: <a href="https://earendil.com/posts/you-said-no-mcp/">Earendil, "You Said No MCP!"</a>, five minutes on what your own harness wants from servers.</li>
+  <li>Vocabulary: <a href="../reference/glossary.html">Glossary</a>.</li>
+  <li>Questions asked about this lesson: <a href="https://github.com/eggmasonvalue/learning-mcp/blob/main/QUESTIONS.md">QUESTIONS.md</a> (CLI vs MCP composition; how resources and prompts are stored and loaded).</li>
+</ul>
+
+<footer class="lesson-foot">Anything unclear or debatable? Ask your agent-teacher in chat. Disagreeing with the model answer is encouraged. Next: <a href="0002-how-many-tools.html">Lesson 2, how many tools?</a></footer>
+
+</main>
+<script src="../assets/quiz.js"></script>
+</body>
+</html>

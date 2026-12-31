@@ -1,0 +1,9 @@
+.pi/
+
+# Third-party skills: install with `npx skills add` (see README.md), don't bundle
+.agents/skills/teach/
+.agents/skills/mcp-builder/
+skills-lock.json
+.DS_Store
+Thumbs.db
+*.log

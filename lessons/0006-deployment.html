@@ -1,0 +1,179 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lesson 6 · Deployment: same machine, tailnet, public</title>
+<link rel="stylesheet" href="../assets/course.css">
+</head>
+<body>
+<main>
+<nav aria-label="Course navigation"><a href="../index.html">Course home</a></nav>
+
+<header class="lesson-head">
+  <p class="kicker">Lesson 6 · MCP for agent-first architects</p>
+  <h1>Deployment: same machine, tailnet, public</h1>
+  <p class="subtitle">Where a server runs decides its transport, its identity model and how it scales. The tool design mostly doesn't change.</p>
+</header>
+
+<div class="objective"><b>The win:</b> for any server you'll be able to pick its transport, say who the caller is and how you know, decide what can be cached and by whom, and describe how it scales, for each of three deployment settings. About 15 minutes.</div>
+
+<h2>Warm-up</h2>
+<div class="quiz" data-quiz="warm"></div>
+<noscript><p>JavaScript is required for this quiz.</p></noscript>
+<script type="application/json" id="warm">
+{ "questions": [
+  { "stem": "When should a capability get an MCP server instead of only a CLI?",
+    "options": ["When it must cross a machine, trust or typing boundary", "Whenever the tool is used by an agent at all", "When the CLI's output is longer than a page"],
+    "answer": 0,
+    "feedback": ["Boundaries decide it; same-machine, shell-available, human-used favours a CLI.", "Agents use CLIs well; that's not the criterion.", "Output length is a pagination question, not an interface one."] },
+  { "stem": "In a CLI + MCP product, where does the 'friend may read only shared/' rule live?",
+    "options": ["In the MCP tool descriptions", "In the MCP adapter only", "In the core, checked on every operation"],
+    "answer": 2,
+    "feedback": ["Descriptions inform; they don't enforce.", "The CLI and HTTP API would bypass it.", "Adapters translate; the core owns correctness."] }
+]}
+</script>
+
+<h2>The protocol is the same everywhere</h2>
+
+<p>A transport in MCP is a <em>binding</em>: it defines how messages are framed and delivered, how metadata is carried and how cancellation works. "Protocol semantics are identical on every transport" (<a href="https://modelcontextprotocol.io/specification/2026-07-28/basic/transports">spec: transports</a>). So everything in Lessons 1–5 (tool surface, results, errors, handles, MRTR) is unchanged by deployment. What changes is three things: <strong>who can reach the server, how it knows who's calling, and how many copies of it can run.</strong></p>
+
+<table>
+  <tr><th></th><th>stdio</th><th>Streamable HTTP</th></tr>
+  <tr><td>Shape</td><td>The client launches your server as a subprocess and talks newline-delimited JSON-RPC over stdin/stdout</td><td>Every message is an HTTP POST to one endpoint. Replies are a JSON object or a request-scoped SSE stream.</td></tr>
+  <tr><td>Who runs it</td><td>The host, per user, on the host's machine</td><td>You, as a service, anywhere reachable</td></tr>
+  <tr><td>Credentials</td><td>From the environment. The auth spec says stdio SHOULD NOT use OAuth (<a href="https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization">spec: authorization</a>).</td><td>Optional OAuth 2.1, or something in front of the server</td></tr>
+  <tr><td>Logging</td><td>stderr only (stdout is the protocol)</td><td>Your normal service logging (Logging over MCP is deprecated)</td></tr>
+</table>
+
+<p class="has-note">Since <code>2026-07-28</code> there's one more structural fact: Streamable HTTP has <strong>no sessions and no server-initiated requests</strong>. A server may stream progress notifications on the response to a request, but "MUST NOT send independent JSON-RPC requests" (<a href="https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http">spec: Streamable HTTP</a>). Long-lived listening exists only as an explicit <code>subscriptions/listen</code> request for list-changed and resource-updated events.<span class="sidenote">Pi speaks both eras. It starts with <code>initialize</code> for older servers and falls back to <code>server/discover</code> for stateless-only ones. You can pin <code>"protocol": "2026-07-28"</code> per server (<a href="https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/mcp.md">pi docs: MCP</a>).</span></p>
+
+<h2>Setting 1: same machine</h2>
+
+<p><strong>Default: stdio.</strong> The host launches the server and kills it when done. Pi sends SIGTERM and then SIGKILL to the process group (<a href="https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/mcp.md">pi docs</a>). Identity is "whoever launched it", and secrets come from env vars in the host config (<code>"env": {"API_KEY": "${TOOLS_KEY}"}</code>).</p>
+
+<p><strong>Design consequences:</strong> one process per host session means several pi sessions run several copies. Anything exclusive (a USB probe, a SQLite file, a serial port) gets contended by your own processes. That's a reason to run even a same-machine server as a <em>local HTTP service</em>: one process owns the device and many sessions talk to it. If you do, the spec's local-HTTP rules apply: validate <code>Origin</code> (DNS-rebinding defence) and bind to <code>127.0.0.1</code>, not <code>0.0.0.0</code>.</p>
+
+<h2>Setting 2: your tailnet</h2>
+
+<p><strong>Default: Streamable HTTP on a tailnet address.</strong> The flashing station, a home-lab box, the phone. What the tailnet gives you is the important part:</p>
+
+<table>
+  <tr><th>Tailnet provides</th><th>So you can</th><th>What it doesn't provide</th></tr>
+  <tr><td>Encrypted transport and device reachability limited to your tailnet (plus ACLs)</td><td>Skip TLS setup and public exposure</td><td>Any notion of <em>which agent or user</em> inside the tailnet is calling</td></tr>
+  <tr><td>Per-user identity <em>if</em> you put Tailscale Serve in front: it injects identity headers such as <code>Tailscale-User-Login</code> and strips spoofed ones (<a href="https://tailscale.com/docs/features/tailscale-serve">Tailscale docs</a>)</td><td>Authorize per user in the core without running OAuth</td><td>Scoped, revocable, per-agent permissions (everything you run shares your identity)</td></tr>
+</table>
+
+<div class="callout">
+<p><strong>Rule for tailnet servers:</strong> network reachability is the coarse gate, and the server still enforces fine-grained rules. Lesson 4's handle guidance assumed unauthenticated servers: high-entropy handles, bounded lifetimes. If you want per-user rules (your partner's devices can read the parcel tracker but not flash boards), take identity from Serve headers or a bearer token. Every agent you run will look like <em>you</em>, so "which agent did this" is an audit question (log the client info each request carries in <code>_meta</code>), not an auth question.</p>
+</div>
+
+<p>Pi side: <code>"url": "http://flasher.tailnet-name.ts.net/mcp"</code>, optionally with a bearer header from an env var or a command (<code>"Authorization": "!echo Bearer $(…)"</code>). Pi can retry certain network and HTTP errors, but it does not automatically retry tool calls because the server may already have performed them. A dropped connection is re-established on the next call (<a href="https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/mcp.md">pi docs</a>). If a caller retries a mutation, Lesson 4's idempotency keys help make that safe.</p>
+
+<h2>Setting 3: public and multi-user</h2>
+
+<p>Now the caller is a stranger's agent, so you need real identity, consent and scopes. The spec defines this as OAuth 2.1, optional overall but SHOULD be followed by HTTP servers that do auth (<a href="https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization">spec: authorization</a>). The architect-level shape, without the RFC detail:</p>
+
+<pre><code>agent's host ──POST /mcp──► your MCP server        (a "protected resource")
+             ◄── 401 + WWW-Authenticate: scope="parcels:read"
+host reads your Protected Resource Metadata ─► finds your authorization server
+host registers (Client ID Metadata Document) ─► user signs in, approves scopes in a browser
+host retries with an access token bound to YOUR server ─► you validate it, every request</code></pre>
+
+<table>
+  <tr><th>Concept</th><th>What it means for your design</th></tr>
+  <tr><td><strong>You're a resource server, not an identity provider</strong></td><td>MCP servers MUST publish Protected Resource Metadata pointing at an authorization server. That can be an existing one (Auth0, Keycloak, your own); it doesn't have to be built into the MCP server.</td></tr>
+  <tr><td><strong>Scopes map to capability groups</strong></td><td>Design scopes like tool groups: <code>stories:read</code>, <code>stories:publish</code>, <code>comments:moderate</code>. Start minimal; the spec's step-up flow lets a host request more scopes when a tool's 401 says it needs them.</td></tr>
+  <tr><td><strong>Tokens are audience-bound</strong></td><td>Accept only tokens issued <em>for your server</em>, and never pass a caller's token through to an upstream API. Use your own credentials upstream.</td></tr>
+  <tr><td><strong>Host UX is solved for you</strong></td><td>Pi: <code>/mcp login sentry</code> opens the browser and waits; it even works over SSH by pasting the redirect URL (<a href="https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/mcp.md">pi docs</a>).</td></tr>
+</table>
+
+<p class="has-note">Everything from Lesson 4 now runs per principal. Handles are names re-authorized on every call. <code>requestState</code> is bound to the principal. The core checks "may <em>this</em> caller touch <em>this</em> story" on every operation.<span class="sidenote">Anthropic-, OpenAI- and Google-style consumer apps (your Gemini + Swiggy example) reach servers this way: public HTTPS, OAuth, scoped consent.</span></p>
+
+<h2>Scaling: what statelessness buys</h2>
+
+<p>The <code>2026-07-28</code> core was designed so that any request can go to any instance (<a href="https://blog.modelcontextprotocol.io/posts/2026-07-28/">MCP blog</a>). Your server scales horizontally exactly as far as <em>you</em> kept it stateless:</p>
+
+<table>
+  <tr><th>State</th><th>Where it must live to scale</th></tr>
+  <tr><td>Handles (carts, sessions, uploads)</td><td>A shared store (DB/Redis) keyed by handle, not instance memory</td></tr>
+  <tr><td>Cursors, <code>requestState</code></td><td>Inside the token itself (signed), so no store needed. That's why the spec made them opaque.</td></tr>
+  <tr><td>Physical devices (probes)</td><td>Don't scale them; route to the instance that owns the device. A single instance per device is fine.</td></tr>
+</table>
+
+<p><strong>Routing without parsing bodies.</strong> Streamable HTTP mirrors metadata into headers (<code>Mcp-Method</code>, <code>Mcp-Name</code> carrying the tool name, plus the protocol version) so gateways and load balancers can route, rate-limit and observe without reading JSON (<a href="https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http">spec: Streamable HTTP</a>). Example: route <code>Mcp-Name: analytics_query</code> to beefier instances.</p>
+
+<p><strong>Caching your catalog.</strong> List results MUST carry caching hints: <code>ttlMs</code> (how long the list stays fresh) and <code>cacheScope</code> (<code>"public"</code> = same for everyone, gateways may share it; <code>"private"</code> = per authorization context) (<a href="https://modelcontextprotocol.io/specification/2026-07-28/server/utilities/caching">spec: caching</a>). Design consequence: if your tool list differs per user (scope-dependent tools), it's <code>private</code>. A stable catalog with a long TTL means hosts rarely re-list, and searchable discovery stays cheap.</p>
+
+<h2>One server or several?</h2>
+
+<p>A deployment question with design consequences. In pi each server is one namespace: one line in the system prompt and one <code>api()</code> listing, names-only above about 6,000 characters (Lessons 2 and Q3). Split by <strong>boundary</strong>, not by size alone:</p>
+
+<ul>
+  <li>Different machines or devices → different servers (the flashing station and the parcel tracker are unrelated).</li>
+  <li>Different trust audiences → different servers, or one server with scopes. Prefer separate servers when the audiences barely overlap (public read API vs your admin tools).</li>
+  <li>Same machine, same audience, cohesive domain → one server. Splitting just multiplies processes, configs and auth flows.</li>
+</ul>
+
+<h2>Check yourself</h2>
+<div class="quiz" data-quiz="q6"></div>
+<noscript><p>JavaScript is required for this quiz.</p></noscript>
+<script type="application/json" id="q6">
+{ "questions": [
+  { "stem": "How should a stdio server get its credentials?",
+    "options": ["Run the OAuth flow at startup", "From the environment the host provides", "Ask the user via elicitation each call"],
+    "answer": 1,
+    "feedback": ["The auth spec says stdio SHOULD NOT follow it.", "Env vars in the host config, e.g. ${TOOLS_KEY}.", "Elicitation for secrets would be form mode, which is forbidden for credentials."] },
+  { "stem": "Several pi sessions each spawn your stdio probe server. What's the risk?",
+    "options": ["Tool names will collide across sessions", "Processes contend for the exclusive device", "Pi refuses to start a second stdio copy"],
+    "answer": 1,
+    "feedback": ["Namespacing is per host; that's not the issue.", "One process per session; a USB probe can't serve them all. Run one local HTTP service instead.", "Pi happily starts one per session."] },
+  { "stem": "Your tailnet server has no auth. What does reachability alone NOT give you?",
+    "options": ["Encryption between the devices", "Restricting access to your own devices", "Knowing which user or agent is calling"],
+    "answer": 2,
+    "feedback": ["The tailnet encrypts.", "Reachability plus ACLs does that.", "Use Serve identity headers or tokens for per-user rules; agents all look like you anyway."] },
+  { "stem": "A public server receives a valid token issued for a different service. Correct move?",
+    "options": ["Reject it: tokens must be audience-bound", "Accept it if the scopes look right", "Forward it upstream to verify it"],
+    "answer": 0,
+    "feedback": ["Only accept tokens issued for your server.", "Scopes from another audience mean nothing here.", "Token passthrough is exactly what the spec forbids."] },
+  { "stem": "Your tool list depends on the caller's scopes. Which cacheScope fits?",
+    "options": ["public, with a long ttlMs", "private", "Omit caching hints entirely"],
+    "answer": 1,
+    "feedback": ["A shared cache would leak one user's catalog to another.", "Reusable only within the same authorization context.", "List results MUST carry caching hints."] },
+  { "stem": "What lets a load balancer route tools/call by tool name without parsing JSON?",
+    "options": ["The Mcp-Session-Id header", "The JSON-RPC id field", "The Mcp-Name header"],
+    "answer": 2,
+    "feedback": ["Sessions don't exist in 2026-07-28.", "That's in the body, and it's just a correlation id.", "Streamable HTTP mirrors the tool name into Mcp-Name."] }
+]}
+</script>
+
+<h2>Design exercise: deploy the parcel tracker three ways</h2>
+
+<p>Your parcel tracker (Lesson 3) has the core on your phone and a sync backend you could host anywhere.</p>
+<ol>
+  <li><strong>Just you, on your tailnet.</strong> Transport, where the server runs, how identity works, what pi's config looks like.</li>
+  <li><strong>You and your partner.</strong> Partner can read and mark delivered, can't delete. What changes?</li>
+  <li><strong>A public app other people install.</strong> Scopes, token rules, what state moves to a shared store, <code>cacheScope</code> for <code>tools/list</code>.</li>
+</ol>
+
+<details class="reveal">
+<summary>Model answer (open only after writing yours)</summary>
+<p><strong>1. Just you:</strong> Streamable HTTP on the sync backend at a tailnet address (the phone itself is a poor always-on server). No MCP auth; reachability is the gate. Pi: <code>{"url": "http://parcels.&lt;tailnet&gt;.ts.net/mcp", "description": "Track parcels from SMS and email: search, status, delivery dates"}</code>. That description line is what pi's search ranks the server by. Catalog <code>public</code>, long TTL.</p>
+<p><strong>2. With partner:</strong> put Tailscale Serve in front and read <code>Tailscale-User-Login</code>. The core maps users to roles: you are owner, partner is member. <code>parcel_delete</code> checks the role in the core and returns <code>isError</code> "only the owner can delete parcels" for your partner. If the tool list is the same for both (simplest), the catalog stays <code>public</code>. If you hide <code>parcel_delete</code> from members, it becomes <code>private</code>.</p>
+<p><strong>3. Public:</strong> OAuth 2.1 with an existing authorization server. Scopes <code>parcels:read</code>, <code>parcels:write</code>, <code>parcels:delete</code>, minimal by default with step-up on delete. Validate audience on every request; carrier APIs are called with <em>your</em> credentials, never the user's token. Handles (upload ids) move to a shared store keyed by user + handle. Cursors stay signed and self-contained. Catalog: same tools for all users means <code>public</code>, while per-user data lives only in tool <em>results</em>. Instances are stateless behind a load balancer, with carrier-heavy tools routed by <code>Mcp-Name</code>.</p>
+</details>
+
+<h2>Read next</h2>
+<ul class="next-steps">
+  <li><strong>Primary source:</strong> <a href="https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http">Spec: Streamable HTTP</a>, sections "Security &amp; Endpoint" and "Request Metadata" (local clone only: <code>source-materials/modelcontextprotocol/docs/specification/2026-07-28/basic/transports/streamable-http.mdx</code>).</li>
+  <li><a href="https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization">Spec: Authorization</a>, "Overview" and "Scope Selection Strategy" only. Skip the RFC mechanics unless you go public.</li>
+  <li><a href="https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/mcp.md">pi docs: MCP</a>, "Configure servers" and "Authenticate with OAuth": the client side of everything above.</li>
+  <li>Back: <a href="0005-mcp-vs-cli.html">Lesson 5</a> · <a href="../reference/glossary.html">Glossary</a></li>
+</ul>
+
+<footer class="lesson-foot">Next: <a href="0007-extensions.html">Lesson 7, extensions: beyond request and response</a>.</footer>
+
+</main>
+<script src="../assets/quiz.js"></script>
+</body>
+</html>

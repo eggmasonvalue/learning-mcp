@@ -1,0 +1,173 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lesson 2 · How many tools?</title>
+<link rel="stylesheet" href="../assets/course.css">
+</head>
+<body>
+<main>
+<nav aria-label="Course navigation"><a href="../index.html">Course home</a></nav>
+
+<header class="lesson-head">
+  <p class="kicker">Lesson 2 · MCP for agent-first architects</p>
+  <h1>How many tools?</h1>
+  <p class="subtitle">Granularity when composition is cheap: workflow tools, atomic primitives, or just <code>search</code> + <code>execute</code>.</p>
+</header>
+
+<div class="objective"><b>The win:</b> given any capability list, you'll be able to decide what becomes a tool, what gets folded into a bigger tool, and what you leave for the agent's script, using one rule you can defend. About 15 minutes.</div>
+
+<h2>Warm-up from Lesson 1</h2>
+<p>From memory. Spacing these out is the point.</p>
+<div class="quiz" data-quiz="warm"></div>
+<noscript><p>JavaScript is required for this quiz.</p></noscript>
+<script type="application/json" id="warm">
+{ "questions": [
+  { "stem": "In pi, how do an MCP server's resources reach the model?",
+    "options": ["Preloaded into the system prompt upfront", "Generic list and read resource tools", "A picker the user opens manually"],
+    "answer": 1,
+    "feedback": ["Nothing is preloaded; that would cost context on every turn.", "Pi adds list_mcp_resources / read_mcp_resource so the model can fetch them itself.", "Some hosts do that, but pi exposes resources to the model through tools."] },
+  { "stem": "Your tool declares an outputSchema. What must its result contain?",
+    "options": ["structuredContent conforming to that declared schema", "Only a text block describing outcome", "An embedded resource with JSON mime"],
+    "answer": 0,
+    "feedback": ["Spec: if an output schema is provided, servers MUST return conforming structured results.", "Text is recommended alongside for old clients, but it isn't the contract.", "Embedded resources are a different content type, unrelated to outputSchema."] }
+]}
+</script>
+
+<h2>Same capability, three surfaces</h2>
+
+<p>Take your story-telling website. It has stories, chapters, images, comments and analytics. Publishing means: validate that every image has alt text, generate a social preview image, rebuild the static site, purge the CDN. Here are three ways to expose it:</p>
+
+<table>
+  <tr><th></th><th>A · Workflow tools</th><th>B · Atomic primitives</th><th>C · Generic code</th></tr>
+  <tr><td>Surface</td><td><code>get_story_context</code>, <code>publish_story</code>, <code>reply_to_top_comments</code></td><td><code>stories_search</code>, <code>chapter_get</code>, <code>chapter_update</code>, <code>analytics_query</code>, <code>site_rebuild</code>, <code>cdn_purge</code> …</td><td><code>search(code)</code>, <code>execute(code)</code> over the whole CMS API</td></tr>
+  <tr><td>Who decides the steps</td><td>The server</td><td>The agent's script</td><td>The agent's code, running <em>on the server</em></td></tr>
+  <tr><td>Champion</td><td>Anthropic's 2025 tool guidance</td><td>Pi / OpenCode client-side code mode</td><td>Cloudflare's 2,500-endpoint server</td></tr>
+</table>
+
+<p>None of these is wrong in general. Each was the best answer under a particular <em>cost of composition</em>, and that cost has just changed.</p>
+
+<h2>Why the 2025 advice said "consolidate"</h2>
+
+<p class="has-note">Anthropic's guidance warns against "tools that merely wrap existing software functionality or API endpoints". Instead of <code>list_users</code> + <code>list_events</code> + <code>create_event</code>, it says, build one <code>schedule_event</code> (<a href="https://www.anthropic.com/engineering/writing-tools-for-agents">Anthropic, Writing effective tools</a>). The reasoning: with direct tool calling, every step is a model turn, and every intermediate result flows through context.<span class="sidenote">Context for that post: September 2025, written for harnesses that put tools straight into context and for models of that generation. Its evidence is internal evals with few published numbers. Read it as history, not authority.</span></p>
+
+<p>When composition costs a model turn per step, the server should do the composing.</p>
+
+<h2>What code mode changes</h2>
+
+<p>In code mode, composition costs roughly one script. Pi runs it in a QuickJS sandbox. Loops, filters and parallel calls happen there, and "only the script's output reaches the model" (<a href="https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/codemode.md">pi docs: codemode</a>). Atomic tools are no longer expensive to chain. They're <em>building blocks</em>, and the agent can combine them into flows you never anticipated. That's the bitter-lesson-compatible part: you stop guessing the workflows and let a more capable model compose.</p>
+
+<p>Pi gives a concrete size pressure as well. When a script calls <code>api("yourserver")</code>, pi returns all your tools' TypeScript signatures, <em>or only their names</em> if they'd take more than about 6,000 characters (<a href="https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/codemode.md">pi docs</a>). A lean server is understood in one lookup. A sprawling one forces search after search.</p>
+
+<h2>What consolidation still buys: the correctness boundary</h2>
+
+<p>Cheap composition doesn't mean "expose everything atomically." Some things must never be left to a model-written script:</p>
+
+<table>
+  <tr><th>Keep in the server</th><th>Why the script can't own it</th><th>Example</th></tr>
+  <tr><td><strong>Invariants and safety</strong></td><td>A script can skip a check. The server can't.</td><td>Max voltage on the PSU; alt-text check before publishing</td></tr>
+  <tr><td><strong>Ordered multi-step sequences</strong></td><td>Exposing the steps invites calling them in the wrong order or half-finishing.</td><td><code>publish_story</code> runs validate → preview → rebuild → purge. Don't expose <code>cdn_purge</code> on its own.</td></tr>
+  <tr><td><strong>Data gravity</strong></td><td>Huge data still has to cross the wire into a sandbox with finite memory (256 MB in pi).</td><td><code>analytics_query(group_by: "day")</code>, not <code>read_raw_events</code></td></tr>
+  <tr><td><strong>Secrets and domain knowledge</strong></td><td>The script shouldn't hold credentials or have to rediscover the "right way".</td><td>Flash = erase, write, verify, reset</td></tr>
+</table>
+
+<div class="callout">
+<p><strong>The rule: the server owns correctness, the script owns composition.</strong> Expose atomic, typed primitives for everything that is safe to combine freely. Fold a sequence into one tool only when splitting it would let a script break an invariant, or when the data is too heavy to move.</p>
+</div>
+
+<h2>And option C, server-side code mode?</h2>
+
+<p>Cloudflare collapsed 2,500 endpoints into <code>search</code> + <code>execute</code>, about 1,000 tokens whatever the API size, and it works even with a simple harness (<a href="https://blog.cloudflare.com/code-mode-mcp/">Cloudflare</a>). For an API that big, it's the right call. But look at what it means for a code-mode harness like pi:</p>
+
+<ul>
+  <li><strong>Code inside code.</strong> Pi's script calls <code>tools.mcp__site__execute({code: "…"})</code>: a string of JS inside JS, sent to a second sandbox. Pi's <code>api()</code> can show only one signature, <code>(code: string)</code>, and none of the real operations or their return types.</li>
+  <li><strong>Permissions go blind.</strong> Pi's permission extensions decide what needs confirmation using per-tool annotations such as <code>readOnlyHint</code> and <code>destructiveHint</code> (<a href="https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/mcp.md">pi docs: MCP</a>). A single <code>execute</code> can't be both read-only and destructive, so either every call needs confirmation or none does.</li>
+  <li><strong>Two discovery systems.</strong> The harness already does discovery: deferred loading, BM25 search, namespaces. Pi's team says MCP should be "closer to OpenAPI with intelligent tool discovery" (<a href="https://earendil.com/posts/you-said-no-mcp/">Earendil</a>), with discovery as the <em>harness's</em> job. Server-side search duplicates it.</li>
+</ul>
+
+<p>So C is a tool for <strong>huge APIs</strong> and for <strong>clients you can't rely on</strong>. For a server you design from scratch, a well-chosen B surface with a few A tools at the correctness boundaries usually serves code-mode harnesses better.</p>
+
+<p class="has-note">What about hosts that aren't in code mode yet (you skip MCP in Antigravity CLI for exactly that reason)? <strong>Don't bend the design for them.</strong> They're a shrinking set, and the server's correctness-boundary tools already give them single-call paths for the jobs that matter. Adding workflow tools purely to make up for a weak consumer is the same mistake as coaching in descriptions: it ages badly and weighs down the capable consumers.<span class="sidenote">Calibration for this course: lean somewhat further than consensus toward trusting the model and giving it primitives, but not all the way to bare search + execute. The server still owns correctness.</span></p>
+
+<h2>Check yourself</h2>
+<div class="quiz" data-quiz="q2"></div>
+<noscript><p>JavaScript is required for this quiz.</p></noscript>
+<script type="application/json" id="q2">
+{ "questions": [
+  { "stem": "Why did 2025 guidance favour schedule_event over list_users + list_events + create_event?",
+    "options": ["MCP servers could not expose many tools", "JSON Schema could not describe three tools", "Each direct call cost a model turn"],
+    "answer": 2,
+    "feedback": ["Servers could always expose many tools; the problem was the cost of using them.", "Schemas were never the constraint.", "With direct calling, each step is a turn and its result flows through context, so the server should compose."] },
+  { "stem": "In code mode, which job should stay inside the server rather than the script?",
+    "options": ["Joining its results with another server's data", "Enforcing the PSU's maximum safe voltage limit", "Filtering a fifty-item list down to five"],
+    "answer": 1,
+    "feedback": ["Cross-server joins are exactly what scripts are for; the server can't even see other servers.", "Invariants belong to the server: a script can skip a check, the server can't.", "Modest filtering is cheap composition; let the script do it."] },
+  { "stem": "Your server exposes only execute(code). What does a pi permission gate lose?",
+    "options": ["The ability to tell reads from writes", "Access to the server's stored OAuth bearer token", "Any way to cancel the running script call"],
+    "answer": 0,
+    "feedback": ["Annotations are per tool; one execute can't be both readOnly and destructive.", "Gates never needed the token; this is about classification.", "Cancellation is unaffected by tool granularity."] },
+  { "stem": "A script calls api(\"site\") in pi and gets back only tool names. What's the most likely reason?",
+    "options": ["The server omitted outputSchema on every tool", "The server speaks an older protocol revision", "The namespace exceeds roughly six thousand characters"],
+    "answer": 2,
+    "feedback": ["Missing output schemas weaken signatures but don't trigger names-only.", "Protocol version doesn't change how api() formats signatures.", "Above about 6,000 characters pi shows names only, a concrete pressure toward lean servers."] },
+  { "stem": "Your site's analytics store has 40 million raw view events. Best surface for a code-mode agent?",
+    "options": ["A raw events tool the script filters itself", "An aggregate query tool with group_by and date range", "A resource exposing the full event table as JSON"],
+    "answer": 1,
+    "feedback": ["Data gravity: 40M rows won't fit through the wire or a 256 MB sandbox.", "Aggregate where the data lives; return small, typed rows the script can compose.", "Same gravity problem, plus the host decides whether to read it at all."] }
+]}
+</script>
+
+<h2>Design exercise: your story site</h2>
+
+<p>The CMS can do these things:</p>
+<ul>
+  <li>Stories: create, rename, change status (draft/published), tag, search by text/tag/status.</li>
+  <li>Chapters: read, edit markdown body, reorder, attach images (upload, set alt text).</li>
+  <li>Publish: alt-text check → social preview image → static rebuild → CDN purge.</li>
+  <li>Analytics: about 40M raw view events. Metrics: views, read-through rate per chapter.</li>
+  <li>Comments: list, search, hide.</li>
+</ul>
+
+<p><strong>Your task:</strong> write down</p>
+<ol>
+  <li>Your tool list (names plus a one-line description each). Mark each one <em>atomic</em> or <em>workflow</em>.</li>
+  <li>Which capabilities you <em>deliberately don't expose</em> as tools, and why.</li>
+  <li>A one-sentence argument for or against server-side <code>search</code>/<code>execute</code> here.</li>
+  <li>One sentence you'd be tempted to put in a description that is <em>coaching</em>, not a fact. Cut it.</li>
+</ol>
+<p>Paste it to me in chat for critique. (The bench exercise from Lesson 1 is still open too.)</p>
+
+<details class="reveal">
+<summary>Model answer (open only after writing yours)</summary>
+<table>
+  <tr><th>Tool</th><th>Kind</th><th>Notes</th></tr>
+  <tr><td><code>stories_search(query?, tag?, status?)</code></td><td>atomic</td><td>Returns <code>[{story_id, title, status, updated_at, chapter_count}]</code></td></tr>
+  <tr><td><code>story_get(story_id, include?: ["chapters","stats","comments"])</code></td><td>atomic, opt-in detail</td><td>Opt-in heavy parts keep the default result small</td></tr>
+  <tr><td><code>story_create</code> · <code>story_update(title?, tags?)</code></td><td>atomic</td><td>Status is <em>not</em> settable here (see publish)</td></tr>
+  <tr><td><code>chapter_get</code> · <code>chapter_update(chapter_id, body_markdown, expected_revision)</code></td><td>atomic</td><td><code>expected_revision</code> stops a script from silently overwriting a newer edit. That's correctness in the server.</td></tr>
+  <tr><td><code>chapters_reorder(story_id, chapter_ids[])</code></td><td>atomic</td><td>Takes the whole order: a single operation that can't be half-applied</td></tr>
+  <tr><td><code>image_attach(chapter_id, image, alt_text)</code></td><td>atomic</td><td><code>alt_text</code> required: the invariant enforced at input time</td></tr>
+  <tr><td><code>story_publish(story_id)</code> · <code>story_unpublish</code></td><td>workflow</td><td>Runs the whole sequence. Fails with <code>isError</code> listing the chapters missing alt text.</td></tr>
+  <tr><td><code>analytics_query(metric, story_id?, from, to, group_by)</code></td><td>atomic, aggregated server-side</td><td>Data gravity. Returns small rows.</td></tr>
+  <tr><td><code>comments_search</code> · <code>comment_hide</code></td><td>atomic</td><td><code>comment_hide</code> annotated <code>destructiveHint</code>, so pi can gate it</td></tr>
+</table>
+<p><strong>Deliberately not exposed:</strong> <code>site_rebuild</code>, <code>cdn_purge</code>, <code>generate_preview</code>, a raw events reader, and setting status directly. Each would let a script break an invariant or drown in data.</p>
+<p><strong>search/execute?</strong> No. About 14 tools fits under pi's ~6,000-character threshold, so a single <code>api("site")</code> shows every typed signature, and per-tool annotations let permission gates tell <code>comment_hide</code> from <code>stories_search</code>. Neither would be possible behind one <code>execute</code>.</p>
+<p><strong>Coaching to cut:</strong> something like "Always call stories_search before story_get to find the id." A capable model works that out from the signatures. What's worth stating is the fact behind it: <code>story_id</code> comes from <code>stories_search</code>.</p>
+</details>
+
+<h2>Read next</h2>
+<ul class="next-steps">
+  <li><strong>Primary source:</strong> <a href="https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/codemode.md">pi docs, Codemode</a>, section "Find tools". This is exactly how your harness will read your server.</li>
+  <li>Then: <a href="https://blog.cloudflare.com/code-mode-mcp/">Cloudflare, Code Mode MCP</a>, the opposite end of the granularity spectrum.</li>
+  <li>Optional history: <a href="https://www.anthropic.com/engineering/writing-tools-for-agents">Anthropic, "Writing effective tools for agents"</a> (Sep 2025, written for direct-calling harnesses). Useful only for seeing which assumptions code mode removed.</li>
+  <li>Back: <a href="0001-your-reader-is-a-program.html">Lesson 1</a> · <a href="../reference/glossary.html">Glossary</a> · <a href="https://github.com/eggmasonvalue/learning-mcp/blob/main/QUESTIONS.md">QUESTIONS.md</a> (Q3: why tool names are flat, and how pi namespaces them)</li>
+</ul>
+
+<footer class="lesson-foot">Questions or disagreements? Ask in chat. Answers get recorded in QUESTIONS.md. Next: <a href="0003-results-a-script-can-use.html">Lesson 3, results a script can use</a>.</footer>
+
+</main>
+<script src="../assets/quiz.js"></script>
+</body>
+</html>

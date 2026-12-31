@@ -1,0 +1,170 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lesson 8 · Briefing an agent to build your design</title>
+<link rel="stylesheet" href="../assets/course.css">
+</head>
+<body>
+<main>
+<nav aria-label="Course navigation"><a href="../index.html">Course home</a></nav>
+
+<header class="lesson-head">
+  <p class="kicker">Lesson 8 · MCP for agent-first architects</p>
+  <h1>Briefing an agent to build your design</h1>
+  <p class="subtitle">You won't read the code. So the brief has to pin down everything that matters, and the evals have to check it.</p>
+</header>
+
+<div class="objective"><b>The win:</b> you'll be able to write a one-page server brief that an implementing agent turns into the server you designed rather than the generic one it would write by default, plus an eval set that proves it without reading a line of code. About 15 minutes.</div>
+
+<h2>Warm-up: the whole course in five questions</h2>
+<div class="quiz" data-quiz="warm"></div>
+<noscript><p>JavaScript is required for this quiz.</p></noscript>
+<script type="application/json" id="warm">
+{ "questions": [
+  { "stem": "In code mode, who reads your tool's result first?",
+    "options": ["The model, token by token", "A script the model wrote", "The human, in a UI panel"],
+    "answer": 1,
+    "feedback": ["Only the script's return value reaches the model.", "So results must be data, not prose (Lesson 1).", "Only with Apps, and even then the data must also be structured."] },
+  { "stem": "Rule from Lesson 2?",
+    "options": ["Server owns correctness, script owns composition", "One tool per API endpoint, always", "As few tools as possible, ideally two"],
+    "answer": 0,
+    "feedback": ["Atomic primitives, plus workflow tools only at invariants and data gravity.", "That's a generator default, not a design.", "Search/execute fits huge APIs, not most designed servers."] },
+  { "stem": "An upstream failure should come back as?",
+    "options": ["An empty success list", "isError with actionable text", "A success with an error field"],
+    "answer": 1,
+    "feedback": ["Error-as-success.", "Never let an error look like a success (Lesson 3).", "Hides the failure from the isError check."] },
+  { "stem": "Missing required info in pi. Server should?",
+    "options": ["Elicit via MRTR form mode", "Guess from ambient state", "Return isError naming what's needed"],
+    "answer": 2,
+    "feedback": ["Pi doesn't support elicitation.", "Ambient state breaks under parallel calls.", "The model is the default asker (Lesson 4)."] },
+  { "stem": "A host doesn't support the Events extension. Your design should?",
+    "options": ["Offer a changes(since_cursor) tool as fallback", "Refuse to serve that host", "Push events anyway on an open stream"],
+    "answer": 0,
+    "feedback": ["Every extension feature needs a core fallback (Lesson 7).", "Servers must be fully useful without extensions.", "Servers MUST NOT send undeclared extension traffic."] }
+]}
+</script>
+
+<h2>Why a brief, and why now</h2>
+
+<p>You build software without reading the code, so for you the <em>brief is the design artefact</em>, the way a schematic is for a board you'll have assembled. An implementing agent fills every gap you leave with its defaults, and those defaults come from the median MCP server in its training data and from whatever skill it loads. Lesson 3's Q&amp;A gave a concrete example: a widely used server-building skill defaults to Markdown output, adds <code>outputSchema</code> only sometimes, and evaluates with a direct-calling loop. Nothing is wrong with the implementer. It was optimizing for a different consumer.</p>
+
+<div class="callout">
+<p><strong>Rule: specify the contract, the invariants and the checks. Leave the implementation free.</strong> Pin what a code-mode consumer depends on and what must never break. Say nothing about language, framework, file layout or SDK. That's the implementer's call, and a capable model makes it better without your constraints. This is the same facts-not-coaching rule as tool descriptions, applied to the brief.</p>
+</div>
+
+<h2>What goes in the brief</h2>
+
+<table>
+  <tr><th>Section</th><th>What to pin</th><th>From lesson</th></tr>
+  <tr><td><strong>1. Purpose and consumers</strong></td><td>One paragraph: what the server is for, who calls it (pi codemode first, direct-calling hosts second), and the server's one-line <code>description</code></td><td>1, 3</td></tr>
+  <tr><td><strong>2. Deployment</strong></td><td>Transport, where it runs, identity model, protocol revision (<code>2026-07-28</code>, with or without older-era compatibility)</td><td>6</td></tr>
+  <tr><td><strong>3. Tool contracts</strong></td><td>Per tool: name, first-sentence description, <code>inputSchema</code> (types, enums, units in names, required), <code>outputSchema</code>, annotations. A table, not prose.</td><td>2, 3</td></tr>
+  <tr><td><strong>4. Invariants</strong></td><td>The correctness boundary as testable statements: "flash on a <code>protected</code> target never proceeds without human consent", "no list result exceeds the limit"</td><td>2, 4</td></tr>
+  <tr><td><strong>5. State</strong></td><td>Every handle: format, lifetime, exclusivity, expiry error text. Cursor semantics. Idempotency keys.</td><td>4</td></tr>
+  <tr><td><strong>6. Errors</strong></td><td>The error catalogue: condition → exact <code>isError</code> message pattern. Plus: "no failure may produce a success-shaped result."</td><td>3</td></tr>
+  <tr><td><strong>7. Surfaces</strong></td><td>Which adapters (MCP, CLI, HTTP) share the core, and the CLI mapping rules (<code>--json</code> = <code>structuredContent</code>, non-zero exit = <code>isError</code>)</td><td>5</td></tr>
+  <tr><td><strong>8. Extensions</strong></td><td>Which ones are used where supported, and the core fallback for each</td><td>7</td></tr>
+  <tr><td><strong>9. Overrides</strong></td><td>Explicit "do not" for known defaults (next section)</td><td>8</td></tr>
+  <tr><td><strong>10. Acceptance</strong></td><td>The eval set and the harness it runs in</td><td>8</td></tr>
+</table>
+
+<h2>Overriding the defaults</h2>
+
+<p>These are the defaults an implementing agent is most likely to bring, each with the line in your brief that overrides it. They come straight from where lessons 1–7 disagreed with common practice:</p>
+
+<table>
+  <tr><th>Likely default</th><th>Brief line</th></tr>
+  <tr><td>Markdown output by default; <code>response_format</code> parameter</td><td>"Every tool declares <code>outputSchema</code> and returns conforming <code>structuredContent</code>, with the same JSON as a text block. No format parameter."</td></tr>
+  <tr><td>One tool per endpoint (OpenAPI generator, Lesson 5 Q7)</td><td>"Use the tool table in §3 exactly. Do not add tools. Do not expose <code>site_rebuild</code> / <code>cdn_purge</code> individually."</td></tr>
+  <tr><td>Empty list or default value on upstream failure</td><td>"Any failure returns <code>isError: true</code> with the message from §6. Never return a success shape on failure."</td></tr>
+  <tr><td>"Current target" or other module-level state on stdio</td><td>"No ambient state. Every call names what it acts on. State lives only behind handles in §5."</td></tr>
+  <tr><td>Coaching in descriptions ("Use this tool when…", "Always…")</td><td>"Descriptions contain only facts in §3. No usage advice."</td></tr>
+  <tr><td>Elicitation for missing input</td><td>"Missing or ambiguous input → <code>isError</code> naming the field and valid values. Elicitation only for the consent cases in §4, and only if the client declares it."</td></tr>
+  <tr><td>No annotations (read as destructive, open-world)</td><td>"Annotations exactly as in §3."</td></tr>
+  <tr><td>Truncating long text mid-item</td><td>"Meet size limits by returning fewer whole items; <code>next_cursor</code> points at the first item left out."</td></tr>
+</table>
+
+<p class="has-note">If an OpenAPI spec already exists, "generate from the spec, then conform to §3–§9" is a good brief. The generator does the mechanical mapping, and your sections turn its draft into your design.<span class="sidenote">Keep this table short and evidence-based. Add an override only after you've seen an implementer actually do the wrong thing. A long list of hypothetical "don'ts" is coaching too.</span></p>
+
+<h2>Acceptance: evals that check the design, not the code</h2>
+
+<p>You can't review code you won't read, but you can review <em>behaviour</em>. Two kinds of check:</p>
+
+<h3>Contract checks (deterministic)</h3>
+<p>Scripted calls with expected outcomes. The implementer writes them from your §3–§6, and they run in CI or by hand:</p>
+<ul>
+  <li>Every tool's <code>structuredContent</code> validates against its <code>outputSchema</code>.</li>
+  <li>Each invariant in §4: attempt the violation, expect the specified <code>isError</code>.</li>
+  <li>Handle expiry, bad cursor, repeated <code>request_id</code>: expect the specified behaviour.</li>
+  <li>Failure injection (upstream down): expect <code>isError</code>, never a success shape.</li>
+  <li>CLI parity: for N operations, <code>--json</code> output equals the MCP <code>structuredContent</code>.</li>
+</ul>
+
+<h3>Agent evals (behavioural)</h3>
+<p>Realistic multi-step tasks with verifiable answers, run by <strong>the consumer you designed for</strong>: pi with codemode on and the model you actually use, not a generic direct-calling loop. The question-writing discipline that holds up regardless of harness: tasks are independent, read-only where possible, need several calls, and have single stable answers you know in advance. What to watch in the transcripts:</p>
+
+<table>
+  <tr><th>Signal in the transcript</th><th>Usually means</th></tr>
+  <tr><td>Searches that don't surface the right tool</td><td>Name/description lacks the words agents search with (Lesson 3, found)</td></tr>
+  <tr><td>Script parses text or regexes a result</td><td>Missing <code>structuredContent</code> or <code>outputSchema</code></td></tr>
+  <tr><td>Script crashes reading a field after a failure</td><td>Error-as-success, or the script ignored <code>isError</code>. Check which.</td></tr>
+  <tr><td>Many sequential calls doing what one call could</td><td>Missing filter/batch parameter, or data gravity ignored</td></tr>
+  <tr><td>Model works around a tool to reach an outcome</td><td>An invariant missing in the core, or a capability missing from the surface</td></tr>
+</table>
+
+<p class="has-note">Rerun the agent evals when you change models. A failure that disappears with a better model was a model limitation, so don't add server complexity for it. A failure that persists across models is a design flaw. That's the bitter lesson applied to your own maintenance.<span class="sidenote">And run them in at least one direct-calling host too, if non-code-mode consumers matter to you. Lesson 2 argued against bending the design for them, but you should still know how it behaves there.</span></p>
+
+<h2>Check yourself</h2>
+<div class="quiz" data-quiz="q8"></div>
+<noscript><p>JavaScript is required for this quiz.</p></noscript>
+<script type="application/json" id="q8">
+{ "questions": [
+  { "stem": "What should a server brief deliberately leave out?",
+    "options": ["Exact outputSchema for each tool", "Language, framework and file layout", "Error messages for each invariant"],
+    "answer": 1,
+    "feedback": ["The output contract is exactly what a code-mode consumer depends on.", "Implementation is the implementer's call; pin contracts and invariants.", "The error catalogue is part of the contract."] },
+  { "stem": "Your eval script runs a direct-calling loop. What's the main risk?",
+    "options": ["It's slower than running pi itself", "It can't connect to stdio servers at all", "It rewards prose output a code-mode script can't use"],
+    "answer": 2,
+    "feedback": ["Speed isn't the issue.", "Most loops can use stdio.", "Evaluate with the consumer you designed for, or you optimize for the wrong reader."] },
+  { "stem": "An agent eval fails with model A and passes with newer model B. Best response?",
+    "options": ["Add a workflow tool so model A succeeds", "Note it as a model limitation; don't add complexity", "Add coaching text to the tool description"],
+    "answer": 1,
+    "feedback": ["That bends the design for a weaker consumer.", "Failures that vanish with capability aren't design flaws.", "Coaching ages badly."] },
+  { "stem": "Which check proves 'no failure looks like success' without reading code?",
+    "options": ["Failure injection: kill the upstream, expect isError", "Asking the implementer to confirm it", "Checking every tool has a description"],
+    "answer": 0,
+    "feedback": ["Deterministic behaviour you can observe.", "Confirmation isn't verification.", "Unrelated to error behaviour."] },
+  { "stem": "When should you add an entry to the brief's 'overrides' list?",
+    "options": ["For every default you can imagine", "Only after seeing an implementer do it", "Never; trust the implementer fully"],
+    "answer": 1,
+    "feedback": ["A long list of hypothetical don'ts is coaching.", "Evidence-based overrides stay short and useful.", "Some defaults demonstrably conflict with a code-mode design."] }
+]}
+</script>
+
+<h2>Capstone exercise: brief one server end to end</h2>
+
+<p>Pick <em>one</em> of the course's systems (the bench PSU and logic analyser, the story site, the parcel tracker, the flashing station, or the notes vault) or something real of yours. Write the full ten-section brief on one or two pages. Then:</p>
+<ol>
+  <li>Write five contract checks and three agent-eval tasks with answers.</li>
+  <li>Hand the brief to an agent (in pi) and have it implement the server.</li>
+  <li>Run the evals in pi with codemode. For each failure, decide: brief gap, implementer error, or model limitation. Fix only the first two.</li>
+</ol>
+<p>No model answer for this one. The evals are the answer key. Bring the brief and the failing transcripts back here if you want a review.</p>
+
+<h2>Where to go from here</h2>
+<ul class="next-steps">
+  <li>Re-read the <a href="../reference/glossary.html">Glossary</a>. It's now the course in compressed form.</li>
+  <li>Keep <a href="https://modelcontextprotocol.io/specification/2026-07-28/changelog">the spec changelog</a> and <a href="https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/mcp.md">pi's MCP docs</a> as your two "has anything changed?" checks.</li>
+  <li>Questions on any lesson go to <a href="https://github.com/eggmasonvalue/learning-mcp/blob/main/QUESTIONS.md">QUESTIONS.md</a>.</li>
+  <li>Back: <a href="0007-extensions.html">Lesson 7</a></li>
+</ul>
+
+<footer class="lesson-foot">End of the core course. Ask in chat whenever you come back with questions or a brief to review. Return to <a href="../index.html">Course home</a>.</footer>
+
+</main>
+<script src="../assets/quiz.js"></script>
+</body>
+</html>

@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lesson 7 · Extensions: Tasks, Events, Apps, Skills, Server Cards</title>
+<link rel="stylesheet" href="../assets/course.css">
+</head>
+<body>
+<main>
+<nav aria-label="Course navigation"><a href="../index.html">Course home</a></nav>
+
+<header class="lesson-head">
+  <p class="kicker">Lesson 7 · MCP for agent-first architects</p>
+  <h1>Extensions: beyond request and response</h1>
+  <p class="subtitle">Tasks for long work, Events for things nobody asked about, Apps for humans, Skills for shipping know-how, Server Cards for being found.</p>
+</header>
+
+<div class="objective"><b>The win:</b> you'll know what each official extension is for, when it earns a place in your design, and how to design for hosts that <em>don't</em> support it (today that includes pi for most of them). About 15 minutes.</div>
+
+<h2>Warm-up</h2>
+<div class="quiz" data-quiz="warm"></div>
+<noscript><p>JavaScript is required for this quiz.</p></noscript>
+<script type="application/json" id="warm">
+{ "questions": [
+  { "stem": "A stdio server should get its credentials how?",
+    "options": ["Via an OAuth flow on startup", "From environment the host sets", "Via form-mode elicitation"],
+    "answer": 1,
+    "feedback": ["The auth spec says stdio SHOULD NOT use it.", "Env vars in host config.", "Forbidden for secrets."] },
+  { "stem": "Your server keeps carts in instance memory. What breaks when you add a second instance?",
+    "options": ["Tool names start colliding between instances", "Handles minted by one instance are unknown to the other", "The ttlMs on tools/list becomes invalid"],
+    "answer": 1,
+    "feedback": ["Names are per server, not per instance.", "Any instance may receive any request; handle state must live in a shared store.", "Catalog caching is unaffected."] },
+  { "stem": "Which boundary most justifies splitting one server into two?",
+    "options": ["The tool count passed twenty", "Two very different trust audiences", "Two developers maintain it"],
+    "answer": 1,
+    "feedback": ["Size alone isn't a boundary.", "Public read vs admin is a natural split.", "Team structure isn't a protocol boundary."] }
+]}
+</script>
+
+<h2>What an extension is</h2>
+
+<p>Since <code>2026-07-28</code>, MCP has a formal extensions framework (<a href="https://github.com/modelcontextprotocol/modelcontextprotocol/blob/main/seps/2133-extensions.md">SEP-2133</a>). An extension is an optional, separately versioned spec with an identifier like <code>io.modelcontextprotocol/tasks</code>. Clients declare the extensions they understand in each request's capabilities, and servers advertise theirs in <code>server/discover</code>. Breaking changes require a new identifier, and extensions can evolve without waiting for a core release.</p>
+
+<div class="callout">
+<p><strong>The one design rule for every extension:</strong> negotiation is per request, and support is uneven, so <strong>every extension-dependent feature needs a core-protocol fallback</strong>, or an explicit error saying what's missing. Your server must be fully useful to a host that supports no extensions at all. Extensions make it <em>better</em> where they're available. This is Lesson 4's elicitation rule applied generally.</p>
+</div>
+
+<p>All five extensions below are Final. Here's where your daily driver stands, from pi's docs (<a href="https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/mcp.md">pi docs: MCP</a>): pi follows <code>subscriptions/listen</code> for tool-list changes, skips MCP Apps <code>ui://</code> resources, and doesn't mention Tasks, Events or Skills. So treat those as unsupported in pi until its docs say otherwise.</p>
+
+<h2>Tasks: work that outlives a request</h2>
+
+<p><strong>Problem:</strong> a tool call that takes minutes or hours (a full regression run on hardware, a video render, a data export) can't hold an HTTP request open, and pi's default per-request timeout is 60 seconds (progress notifications reset it).</p>
+
+<p><strong>Mechanism</strong> (<a href="https://github.com/modelcontextprotocol/modelcontextprotocol/blob/main/seps/2663-tasks-extension.md">SEP-2663</a>): if the client declared <code>io.modelcontextprotocol/tasks</code>, the server <em>may</em> answer <code>tools/call</code> with <code>resultType: "task"</code> and a task id instead of a result. The client polls <code>tasks/get</code>. Status moves through <code>working → input_required → completed | failed | cancelled</code>. Input mid-task uses <code>tasks/update</code>, which is MRTR's idea stretched over time, and <code>tasks/cancel</code> stops it. The server alone decides per call whether to make a task. Clients don't request one.</p>
+
+<p><strong>Design notes:</strong></p>
+<ul>
+  <li>A task id is a handle (Lesson 4): authorize it per call, make it unguessable, state its retention.</li>
+  <li><strong>Fallback without Tasks:</strong> you MUST NOT return a task to a client that didn't declare the extension. Either finish synchronously, or model the job yourself with tools: <code>regression_start(...) → {job_id}</code>, <code>regression_status(job_id) → {state, progress, result?}</code>, <code>regression_cancel(job_id)</code>. That works in every host, including pi today, and a codemode script can poll it in a loop. If neither is possible, the spec gives an error code (<code>-32021</code>, missing required client capability) that names the extension you need.</li>
+  <li>Bitter-lesson read: the job-handle tools are just atomic primitives, and the model composes the waiting itself. Tasks standardizes that pattern for hosts that can drive the polling loop for the model.</li>
+</ul>
+
+<h2>Events: things that happen when nobody is asking</h2>
+
+<p><strong>Problem:</strong> MCP is request-driven, but agent-first software needs agents to <em>react</em>: a parcel marked delayed, a board's test failing overnight, a new comment on your story. The core's <code>subscriptions/listen</code> only says "a list or resource changed": no parameters, no payload, no resume after disconnect.</p>
+
+<p><strong>Mechanism</strong> (<a href="https://github.com/modelcontextprotocol/modelcontextprotocol/blob/main/seps/3415-events-extension.md">SEP-3415</a>): <code>events/list</code> advertises event types, each with an <code>inputSchema</code> (subscription arguments), a <code>payloadSchema</code>, and supported delivery modes. Three modes, none mandatory: <strong>poll</strong> (<code>events/poll</code> with a cursor), <strong>push</strong> (<code>events/stream</code>, a long-lived request), <strong>webhook</strong> (<code>events/subscribe</code> registers an HTTPS callback, with signed POSTs under a refreshed TTL). Cursors give resume, and <code>truncated: true</code> admits that events were skipped. Authorization uses the same principal as tools. Payloads are untrusted data, like tool results.</p>
+
+<p class="has-note"><strong>Design notes:</strong> event types are designed exactly like tools. Name, description, typed arguments and typed payload all get Lesson 3's treatment: facts, machine values, stable shapes. Pick delivery modes by deployment (Lesson 6): <em>poll</em> suits stateless or serverless servers and NATed clients, <em>webhook</em> suits remote servers and always-on consumers, <em>push</em> suits a connected local host. A tailnet server can offer poll cheaply.<span class="sidenote">This is where "agents as first-class citizens" goes next: not just agents calling your product, but your product waking agents. OpenCode already runs automations triggered by MCP events (<a href="https://anoma.ly/notes/codemode/">Anomaly</a>).</span></p>
+
+<p><strong>Fallback without Events:</strong> a <code>*_changes(since_cursor)</code> tool (Lesson 5's <code>notes_changes</code> pattern), which an agent or cron-driven harness can poll. Same data, same cursor semantics. Events standardizes the subscription and the delivery.</p>
+
+<h2>MCP Apps: UI for the human in the loop</h2>
+
+<p><strong>Mechanism</strong> (<a href="https://github.com/modelcontextprotocol/modelcontextprotocol/blob/main/seps/1865-mcp-apps-interactive-user-interfaces-for-mcp.md">SEP-1865</a>): servers predeclare HTML UI as <code>ui://</code> resources, tools reference them in metadata, and the host renders them in a sandboxed iframe that talks to the host over MCP JSON-RPC (with UI-initiated tool calls subject to user consent). It merges MCP-UI and OpenAI's Apps SDK into one standard.</p>
+
+<p><strong>Agent-first read:</strong> Apps are for the <em>human</em> watching an agent: a seat map, a waveform viewer for a logic capture, a story-layout preview. They must never be the <em>only</em> way to reach a capability. Your own principle (agents get the same capabilities or more) turned into a rule: <strong>every action a UI can trigger must also exist as a tool, and every piece of data a UI shows must also come back as <code>structuredContent</code>.</strong> Then a host without Apps (pi, which skips <code>ui://</code>) loses presentation, never capability.</p>
+
+<h2>Skills over MCP: shipping know-how with the tools</h2>
+
+<p><strong>Mechanism</strong> (<a href="https://github.com/modelcontextprotocol/modelcontextprotocol/blob/main/seps/2640-skills-extension.md">SEP-2640</a>): a server serves Agent Skills (a directory with <code>SKILL.md</code> and frontmatter, exactly the format in your <code>.agents/skills/</code>) as MCP resources under <code>skill://</code>, plus <code>skills/list</code> and <code>skills/get</code>. The host stages them with its usual progressive disclosure. It fixes "server and its companion skill are installed separately" and the size limit on server <code>instructions</code>.</p>
+
+<p><strong>Design notes, with Lesson 3's filter applied hard:</strong> a skill is the right home for things a description can't hold: domain knowledge (what an RTT channel is, which boards share a reset line), multi-step workflows that genuinely aren't invariants, and references. It's the wrong home for coaching the model about how to think, and for rules the server should enforce. If "never erase the demo board" is in a skill, it's a wish. In the core it's a guarantee. Skills age the way prompts age, so audit them each model generation and delete whatever the model no longer needs.</p>
+
+<h2>Server Cards: being found before connecting</h2>
+
+<p><strong>Mechanism</strong> (<a href="https://github.com/modelcontextprotocol/modelcontextprotocol/blob/main/seps/2127-mcp-server-cards.md">SEP-2127</a>): a static, cacheable JSON document describing a <em>remote</em> server (identity, description, endpoints, supported protocol versions), recommended at <code>&lt;your-mcp-url&gt;/server-card</code> and linkable from a domain's AI Catalog. Clients and registries can autoconfigure from a domain name instead of you pasting URLs. When it disagrees with live <code>server/discover</code>, the live answer wins.</p>
+
+<p><strong>When it matters:</strong> public servers (Lesson 6, setting 3). For tailnet and local servers, a config line in pi is simpler. The card's <code>description</code> is the same job as pi's per-server <code>description</code>: one sentence, search words, facts.</p>
+
+<h2>Summary</h2>
+
+<table>
+  <tr><th>Extension</th><th>Use when</th><th>Fallback for hosts without it</th></tr>
+  <tr><td>Tasks</td><td>Calls run longer than a request should</td><td>Job-handle tools: <code>start / status / cancel</code></td></tr>
+  <tr><td>Events</td><td>Agents should react to things happening</td><td><code>changes(since_cursor)</code> tool to poll</td></tr>
+  <tr><td>Apps</td><td>A human benefits from seeing or manipulating something</td><td>Same actions as tools, same data as <code>structuredContent</code> (mandatory anyway)</td></tr>
+  <tr><td>Skills</td><td>Domain knowledge or workflows that don't fit a description</td><td>Ship the skill as files too; keep invariants in the core</td></tr>
+  <tr><td>Server Cards</td><td>Public servers that should be discoverable by domain</td><td>Manual URL configuration</td></tr>
+</table>
+
+<h2>Check yourself</h2>
+<div class="quiz" data-quiz="q7"></div>
+<noscript><p>JavaScript is required for this quiz.</p></noscript>
+<script type="application/json" id="q7">
+{ "questions": [
+  { "stem": "A client didn't declare the Tasks extension. Your call needs 20 minutes. What must you not do?",
+    "options": ["Return a job_id from a start tool", "Return resultType: task anyway", "Return an error naming the missing extension"],
+    "answer": 1,
+    "feedback": ["Job-handle tools are the right core-protocol fallback.", "Servers MUST NOT return a task to a client that didn't declare the extension.", "Spec-sanctioned (-32021) when no fallback is possible."] },
+  { "stem": "Your server is serverless. Which Events delivery mode fits most naturally?",
+    "options": ["Push via a long-lived events/stream", "Poll via events/poll with a cursor", "None; Events requires a stateful server"],
+    "answer": 1,
+    "feedback": ["Push holds a request open per subscriber.", "Poll is request/response; state lives in the cursor.", "Poll and webhook exist precisely for stateless servers."] },
+  { "stem": "Your waveform viewer is an MCP App. What must also be true for agent-first design?",
+    "options": ["The capture data is also returned as structuredContent", "The App is the only way to view captures", "Pi must be patched to render ui:// resources"],
+    "answer": 0,
+    "feedback": ["A host without Apps loses presentation, never capability.", "That would make humans more capable than agents.", "Design for hosts as they are."] },
+  { "stem": "Where should 'never erase the demo board' live?",
+    "options": ["In a skill served over MCP", "In the flash tool's description", "In the server core, enforced"],
+    "answer": 2,
+    "feedback": ["A skill is guidance, which makes the rule a wish.", "Descriptions inform; they don't enforce.", "The server owns correctness."] },
+  { "stem": "Server Card says protocol 2025-11-25, server/discover says 2026-07-28. Client should trust?",
+    "options": ["The Server Card, because it's static", "server/discover, the live answer", "Neither; refuse to connect"],
+    "answer": 1,
+    "feedback": ["Static metadata can be stale.", "Clients SHOULD prefer live server/discover values.", "Overreaction; they're meant to align, and live wins."] }
+]}
+</script>
+
+<h2>Design exercise: overnight hardware regression</h2>
+
+<p>Extend the flashing station: a <code>regression_run</code> that flashes a build onto all three boards and runs a 2-hour hardware test suite. You want (a) pi to kick it off and check on it, (b) to be told in the morning which tests failed, (c) a human-friendly results page when you open it in an Apps-capable host.</p>
+<ol>
+  <li>Design the run so it works in pi <em>today</em> (no Tasks, no Events, no Apps).</li>
+  <li>Say what changes for a host that supports Tasks, and for one that supports Events.</li>
+  <li>Name one thing you'd put in a skill and one thing you'd refuse to put in a skill.</li>
+</ol>
+
+<details class="reveal">
+<summary>Model answer (open only after writing yours)</summary>
+<p><strong>Pi today:</strong> <code>regression_start(build_image_id, targets[], request_id) → {run_id, estimated_minutes}</code> (idempotency key, since it's long and destructive). <code>regression_status(run_id) → {state: "queued"|"flashing"|"running"|"passed"|"failed"|"cancelled", progress: {done, total}, failures: [{test, target, message}], next_cursor?}</code> and <code>regression_cancel(run_id)</code>. <code>regression_runs_changes(since_cursor)</code> lets a morning pi session (or a cron'd pi script) get everything that finished overnight. The run holds leases on all three probes; <code>probes_list</code> shows them held by <code>run_id</code>.</p>
+<p><strong>With Tasks:</strong> <code>regression_run</code> as a single tool returns <code>resultType: "task"</code>; the host polls and hands the model a final result. The job-handle tools remain for everyone else (one core, two adapters). <strong>With Events:</strong> event type <code>regression.finished</code> with args <code>{targets?, only_failures?}</code> and payload <code>{run_id, state, failures[]}</code>, poll delivery (cheap on a Raspberry Pi), so an automation-capable harness wakes an agent to triage failures. <strong>With Apps:</strong> a <code>ui://regression/report</code> page referenced by <code>regression_status</code>, showing the same data that's already in <code>structuredContent</code>.</p>
+<p><strong>Skill:</strong> what the test names mean and how to read a hard-fault dump from these boards (domain knowledge). <strong>Refuse:</strong> "don't run regressions on the demo board". That's enforced in the core, with an <code>isError</code> naming the protected target.</p>
+</details>
+
+<h2>Read next</h2>
+<ul class="next-steps">
+  <li><strong>Primary source:</strong> <a href="https://github.com/modelcontextprotocol/modelcontextprotocol/blob/main/seps/3415-events-extension.md">SEP-3415 Events</a>, "Abstract" and "Motivation" (local clone only: <code>source-materials/modelcontextprotocol/seps/3415-events-extension.md</code>). The most important extension for agent-first products.</li>
+  <li><a href="https://github.com/modelcontextprotocol/modelcontextprotocol/blob/main/seps/2663-tasks-extension.md">SEP-2663 Tasks</a>, "Abstract" and "Capability Negotiation".</li>
+  <li>Skim: <a href="https://github.com/modelcontextprotocol/modelcontextprotocol/blob/main/seps/2640-skills-extension.md">SEP-2640 Skills</a> abstract, and <a href="https://github.com/modelcontextprotocol/modelcontextprotocol/blob/main/seps/2133-extensions.md">SEP-2133</a> "Definition".</li>
+  <li>Back: <a href="0006-deployment.html">Lesson 6</a> · <a href="../reference/glossary.html">Glossary</a></li>
+</ul>
+
+<footer class="lesson-foot">Next: <a href="0008-briefing-an-agent.html">Lesson 8, briefing an agent to build your design</a>.</footer>
+
+</main>
+<script src="../assets/quiz.js"></script>
+</body>
+</html>

@@ -1,0 +1,3 @@
+[submodule "source-materials/modelcontextprotocol"]
+	path = source-materials/modelcontextprotocol
+	url = https://github.com/modelcontextprotocol/modelcontextprotocol.git

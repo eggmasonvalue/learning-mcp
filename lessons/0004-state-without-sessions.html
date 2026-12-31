@@ -1,0 +1,188 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lesson 4 · State without sessions</title>
+<link rel="stylesheet" href="../assets/course.css">
+</head>
+<body>
+<main>
+<nav aria-label="Course navigation"><a href="../index.html">Course home</a></nav>
+
+<header class="lesson-head">
+  <p class="kicker">Lesson 4 · MCP for agent-first architects</p>
+  <h1>State without sessions</h1>
+  <p class="subtitle">Handles, cursors, and asking for input mid-call when no connection remembers you.</p>
+</header>
+
+<div class="objective"><b>The win:</b> for any capability that spans more than one call (an open debug session, a paginated list, a confirmation), you'll be able to say exactly where the state lives, who carries it, how it expires, and what happens when it's lost or forged. About 15 minutes.</div>
+
+<h2>Warm-up</h2>
+<div class="quiz" data-quiz="warm"></div>
+<noscript><p>JavaScript is required for this quiz.</p></noscript>
+<script type="application/json" id="warm">
+{ "questions": [
+  { "stem": "Your tool's upstream API is down. What should the result look like?",
+    "options": ["isError: true with a specific, actionable message", "Success with an empty list of results", "structuredContent containing an error field"],
+    "answer": 0,
+    "feedback": ["An error must never look like a success; isError plus text.", "Error-as-success: the agent confidently reports 'nothing found'.", "Risks failing outputSchema validation and hides the failure from the isError check."] },
+  { "stem": "Which sentence belongs in a tool description?",
+    "options": ["Think carefully before calling this tool.", "Captures expire 24 hours after creation.", "Always call list_devices before this tool."],
+    "answer": 1,
+    "feedback": ["Coaching. It costs context and adds nothing a capable model needs.", "A fact about your system that the model cannot infer.", "Strategy. State the underlying fact instead: device_id comes from list_devices."] },
+  { "stem": "A tool declares no annotations. What does a careful host presume?",
+    "options": ["Read-only and safe to auto-approve", "Nothing at all, so it skips gating", "A destructive, open-world write"],
+    "answer": 2,
+    "feedback": ["readOnlyHint defaults to false.", "Defaults exist and they're pessimistic.", "destructiveHint and openWorldHint default to true."] }
+]}
+</script>
+
+<h2>What "stateless" does and doesn't mean</h2>
+
+<p>Since <code>2026-07-28</code> there's no <code>initialize</code> handshake and no <code>Mcp-Session-Id</code>. Every request carries its own protocol version, client info and capabilities, and any server instance can answer it (<a href="https://blog.modelcontextprotocol.io/posts/2026-07-28/">MCP blog</a>). That's a statement about the <em>protocol</em>. Your server can still hold all the state it likes: a database, an open JTAG connection, a cart. What changed is that <strong>nothing in the transport ties one call to the next</strong>. If two calls are related, something in the calls themselves has to say so.</p>
+
+<p>This suits code mode well. A pi script runs calls in parallel (<code>Promise.all</code>), several scripts and sub-agents may hit your server at once, and pi reconnects transparently when a connection drops (<a href="https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/mcp.md">pi docs: MCP</a>). Any state keyed to "this connection" would be wrong in all three cases.</p>
+
+<h2>Three carriers of state</h2>
+
+<p>The spec gives you three ways for state to travel between calls. Which one to use depends on <em>who needs to see it</em> and <em>how long it lives</em>:</p>
+
+<table>
+  <tr><th></th><th>Handle</th><th>Cursor</th><th><code>requestState</code> (MRTR)</th></tr>
+  <tr><td>What it is</td><td>An id the server mints for a stateful thing</td><td>An opaque position in a result set</td><td>An opaque blob for one in-flight request's retry</td></tr>
+  <tr><td>Who carries it</td><td>The <strong>model / script</strong>, as an ordinary argument</td><td>The <strong>model / script</strong></td><td>The <strong>client</strong>, invisible to the model</td></tr>
+  <tr><td>Lifetime</td><td>Yours to define: minutes to days</td><td>Short; may be invalidated</td><td>One retry loop</td></tr>
+  <tr><td>Spec status</td><td>Non-normative guidance: "from the wire's perspective a handle is an ordinary string"</td><td>Normative for list methods; you reuse the pattern in tools</td><td>Normative, with strict integrity rules</td></tr>
+  <tr><td>Example</td><td><code>probe_session_id: "ps_7Qk2"</code></td><td><code>next_cursor: "c_eyJvIjo1MH0"</code></td><td>Signed <code>{principal, method, args_digest, exp}</code></td></tr>
+</table>
+
+<h2>Handles: visible state the model can carry</h2>
+
+<p>The spec's guidance (<a href="https://modelcontextprotocol.io/specification/2026-07-28/server/tools">spec: tools, Stateful Tools</a>): a creation tool returns a handle, and later calls take it as an argument. The design questions it lists, with what they mean for a debug probe on your tailnet:</p>
+
+<table>
+  <tr><th>Concern</th><th>Spec says</th><th>For <code>probe_open(target: "stm32f4-bench2")</code></th></tr>
+  <tr><td><strong>Authorization</strong></td><td>On authenticated servers a handle is a <em>name, not a capability</em>: check the caller against it on every call. On unauthenticated servers it's a bearer token, so give it high entropy and a bounded lifetime.</td><td>On a tailnet with no MCP auth, anyone who can reach the server and knows <code>ps_7Qk2</code> can drive the probe. Make it unguessable and short-lived.</td></tr>
+  <tr><td><strong>Opacity</strong></td><td>Handles that encode structure invite parsing or guessing.</td><td><code>ps_7Qk2</code>, not <code>bench2-probe0-session3</code></td></tr>
+  <tr><td><strong>Lifetime</strong></td><td>State the retention policy in the creation tool's description.</td><td>"Sessions hold the probe exclusively and expire after 10 minutes without a call."</td></tr>
+  <tr><td><strong>Expiry errors</strong></td><td>An expired or unknown handle returns a tool execution error that says so.</td><td><code>isError</code>: "Session ps_7Qk2 expired after 10 min idle. The probe is free; call probe_open again."</td></tr>
+</table>
+
+<p class="has-note">Physical resources add one concern the shopping-cart example doesn't: <strong>exclusivity</strong>. A probe can serve one session at a time, so a handle is really a <em>lease</em>. Decide what a second <code>probe_open</code> does while a lease is held (fail with "held by another session, expires in 7 min"? queue?) and say it in the description. Agents crash mid-script, so idle expiry isn't optional. It's how a leaked lease gets reclaimed.<span class="sidenote">An explicit <code>probe_close</code> is still worth having for prompt release, but correctness must never depend on the agent remembering to call it.</span></p>
+
+<p>How a handle survives on the pi side: inside one script it's just a variable. Across scripts it's in the transcript (the model sees it in a returned value), or in pi's <code>store(key, value)</code>, which keeps small JSON values across codemode calls and persists with the session (<a href="https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/codemode.md">pi docs: codemode</a>). You don't design for any of that. You just make the handle a plain, small, stable string.</p>
+
+<h3>The anti-pattern: ambient state</h3>
+
+<p>The tempting shortcut, especially for a local stdio server where one process serves one client, is implicit "current" state: <code>select_target("bench2")</code> followed by <code>read_memory(addr)</code>, which reads from "the selected target". It works in a demo and breaks under exactly what code mode does: two parallel calls select different targets and race, a sub-agent shares the process, a reconnect resets the selection. The spec forbids the list-level version outright: tool lists MUST NOT vary per connection or as a side effect of other requests (<a href="https://modelcontextprotocol.io/specification/2026-07-28/server/tools">spec: tools</a>). Apply the same rule to tool <em>behaviour</em>: <strong>every call names everything it acts on.</strong></p>
+
+<h2>Cursors: handles for "where was I"</h2>
+
+<p>Lesson 3's <code>parcels_search</code> returned <code>next_cursor</code>. MCP's own list methods use opaque cursors, and the rules carry over directly to your tools (<a href="https://modelcontextprotocol.io/specification/2026-07-28/server/utilities/pagination">spec: pagination</a>). Cursors are opaque, so encode whatever you need inside them (an offset, a snapshot time, the filter) and the server needs no cursor table. Keep them stable and handle invalid ones gracefully. One consequence of encoding the filter: a cursor replayed with <em>different</em> filters should fail with an <code>isError</code> that says so, not quietly return a mismatched page.</p>
+
+<h2>MRTR: when the server needs input mid-call</h2>
+
+<p>Before <code>2026-07-28</code>, a server that needed input mid-call sent its own request back down an open stream. That needed a stateful connection, so it's gone. Multi Round-Trip Requests replace it, and servers MUST use MRTR for elicitation, sampling and roots (<a href="https://modelcontextprotocol.io/specification/2026-07-28/basic/patterns/mrtr">spec: MRTR</a>):</p>
+
+<pre><code>1. tools/call  flash_firmware {session, image}
+2.   ← resultType: "input_required"
+       inputRequests: { confirm: elicitation/create "Erase and flash bench2? (3 s outage)" }
+       requestState:  &lt;signed blob&gt;
+3. client asks the human, then RETRIES the whole call with a new JSON-RPC id:
+   tools/call  flash_firmware {session, image, inputResponses: {confirm: accept}, requestState}
+4.   ← the real CallToolResult</code></pre>
+
+<p>Each request is complete in itself. The server rebuilds context from <code>requestState</code>, not from memory, so any instance can answer the retry. The price is that <code>requestState</code> passes through the client, and the spec treats it as <strong>attacker-controlled input</strong>. If it affects authorization or business logic, you MUST integrity-protect it (HMAC/AEAD) and reject failures. You SHOULD bind it to the principal, a short TTL and the originating request. And replay protection isn't single-use: anything that must happen at most once has to be enforced server-side.</p>
+
+<h3>Elicitation is a capability, not a guarantee</h3>
+
+<p>Servers MUST NOT send <code>inputRequests</code> the client hasn't declared support for. Pi doesn't support elicitation or sampling: tool calls that ask for them fail (<a href="https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/mcp.md">pi docs: MCP</a>). So for your daily driver, MRTR elicitation doesn't exist. That forces a useful distinction. There are two reasons a server might want input:</p>
+
+<table>
+  <tr><th>The server needs…</th><th>Agent-first answer</th></tr>
+  <tr><td><strong>Missing information</strong> (which board? what baud rate?)</td><td>Make it a <strong>required argument</strong>. If it's missing or ambiguous, return <code>isError</code> naming what's needed and the valid options. The model asks the user with its own tools if it has to (your pi setup has <code>ask_user_questions</code>), or simply knows the answer. Don't route a question through the protocol that the model can answer or ask itself.</td></tr>
+  <tr><td><strong>A human specifically</strong>: consent for an irreversible action, or a secret the model must never see</td><td>Here a model-supplied answer defeats the purpose. Use MRTR elicitation when the client supports it (<strong>URL mode</strong> for secrets: form mode MUST NOT ask for passwords, keys or payment credentials). When it doesn't, rely on honest <code>destructiveHint</code> so the host's permission gate can intervene, or refuse with <code>isError</code> if your risk policy says no human means no action.</td></tr>
+</table>
+
+<div class="callout">
+<p><strong>Rule:</strong> the model is the default asker. Protocol-level elicitation is reserved for cases where the answer <em>must</em> come from a human. Everything else is an argument plus a clear error. That's the bitter-lesson-leaning choice too: it gives the decision to the model instead of hard-wiring a dialog, and it works in every host.</p>
+</div>
+
+<p class="has-note">One last stateful hazard: the <strong>lost response</strong>. If a <code>tools/call</code> response is lost, the tool may already have run, and a retry repeats it (<a href="https://modelcontextprotocol.io/specification/2026-07-28/server/tools">spec: tools</a>). <code>idempotentHint</code> tells clients a repeat is harmless. For tools where it isn't, accept a caller-supplied <code>request_id</code> and return the original result when you see it again.<span class="sidenote">Pi never auto-retries tool calls for exactly this reason. But scripts and models do retry, so an idempotency key is a correctness feature, not a convenience.</span></p>
+
+<h2>Check yourself</h2>
+<div class="quiz" data-quiz="q4"></div>
+<noscript><p>JavaScript is required for this quiz.</p></noscript>
+<script type="application/json" id="q4">
+{ "questions": [
+  { "stem": "On an authenticated server, what is a handle like ps_7Qk2?",
+    "options": ["A capability that proves the caller's access", "A name the server must re-authorize per call", "A session id the transport tracks for you"],
+    "answer": 1,
+    "feedback": ["Only on unauthenticated servers does it act as a bearer token.", "Spec: a handle is a name, not a capability; check authorization against it on every call.", "There are no transport sessions in 2026-07-28."] },
+  { "stem": "select_target(\"bench2\") then read_memory(addr). What's the core problem?",
+    "options": ["Parallel calls and reconnects corrupt hidden state", "Tool names must not contain underscores", "Memory reads must be resources, not tools"],
+    "answer": 0,
+    "feedback": ["Ambient 'current' state breaks under Promise.all, sub-agents and reconnects; every call should name its target.", "Underscores are fine.", "Reading memory on demand is a model-controlled action; a tool is right."] },
+  { "stem": "How must a server treat requestState arriving on an MRTR retry?",
+    "options": ["Trusted, since only the client can return it", "Attacker-controlled input needing integrity checks", "Ignored, because all state lives server-side"],
+    "answer": 1,
+    "feedback": ["It passes through the client, which may be malicious or compromised.", "MUST integrity-protect when it affects auth or logic; SHOULD bind principal, TTL and request.", "Its whole purpose is carrying state so the server doesn't have to."] },
+  { "stem": "Your tool needs the target board name and none was given. Best move in pi?",
+    "options": ["Return input_required with a form elicitation", "Pick the most recently used board silently", "Return isError naming the field and valid boards"],
+    "answer": 2,
+    "feedback": ["Pi doesn't support elicitation, so this call fails, and the model could have asked anyway.", "Ambient state again, and a silent guess on hardware.", "The model is the default asker: it knows, or asks the user with its own tools."] },
+  { "stem": "A server wants the user's API key mid-call. What does the spec require?",
+    "options": ["URL-mode elicitation, never form mode", "Form-mode elicitation with a password field", "Ask the model to supply it as an argument"],
+    "answer": 0,
+    "feedback": ["Secrets must go out of band so they never pass through the client.", "Form mode MUST NOT request passwords, keys, tokens or payment credentials.", "Then the secret flows through the model's context, the very thing to avoid."] },
+  { "stem": "A probe agent crashes mid-script while holding a session. What reclaims the probe?",
+    "options": ["The transport closing the session automatically", "Pi calling probe_close on the agent's behalf", "Idle expiry you defined for the lease"],
+    "answer": 2,
+    "feedback": ["The protocol has no sessions to close.", "Hosts don't know your cleanup semantics.", "Leases need bounded lifetimes; correctness can't depend on the agent remembering to close."] }
+]}
+</script>
+
+<h2>Design exercise: a flashing station on your tailnet</h2>
+
+<p>A Raspberry Pi on your tailnet has three debug probes attached to three boards. You want agents on any of your machines to flash firmware, read and write memory, and stream RTT logs. Flashing erases the board. One board is a customer demo unit.</p>
+
+<p><strong>Your task:</strong> write down</p>
+<ol>
+  <li>The tools, and which ones take or return a handle. Define the handle's lifetime, exclusivity and expiry behaviour.</li>
+  <li>The exact <code>isError</code> text for (a) an expired session, (b) a probe held by another agent.</li>
+  <li>How a firmware image gets from the agent's machine to the server (hint: Lesson 1's <code>/tmp</code> path problem, in reverse).</li>
+  <li>How you protect the demo unit from an erase, in pi (no elicitation) and in a host that supports elicitation.</li>
+  <li>Which call needs an idempotency key, and why.</li>
+</ol>
+
+<details class="reveal">
+<summary>Model answer (open only after writing yours)</summary>
+<table>
+  <tr><th>Tool</th><th>Handle</th><th>Notes</th></tr>
+  <tr><td><code>probes_list()</code></td><td>no</td><td>Returns <code>{target, board, probe_status: "free"|"held", held_expires_at}</code>. Read-only.</td></tr>
+  <tr><td><code>probe_open(target)</code></td><td>returns <code>probe_session_id</code></td><td>Description: "Holds the probe exclusively; expires after 10 min without a call." High-entropy id: tailnet reachability is the only auth.</td></tr>
+  <tr><td><code>firmware_upload(bytes_base64, sha256)</code></td><td>returns <code>image_id</code></td><td>The image moves <em>through the protocol</em>, not as a path, since the agent's disk isn't the server's. Images expire after 24 h; the hash catches corruption.</td></tr>
+  <tr><td><code>firmware_flash(probe_session_id, image_id, request_id)</code></td><td>takes both</td><td><code>destructiveHint: true</code>, <code>idempotentHint: false</code>. A repeated <code>request_id</code> returns the first result instead of reflashing.</td></tr>
+  <tr><td><code>memory_read / memory_write(probe_session_id, address, length|bytes)</code></td><td>takes</td><td>Write is destructive. Read is <code>readOnlyHint</code>.</td></tr>
+  <tr><td><code>rtt_read(probe_session_id, cursor?, max_bytes)</code></td><td>takes; returns <code>next_cursor</code></td><td>A log stream as cursor-paged pulls; no long-lived stream needed.</td></tr>
+  <tr><td><code>probe_close(probe_session_id)</code></td><td>takes</td><td>Prompt release; expiry is the safety net.</td></tr>
+</table>
+<p><strong>Errors:</strong> (a) <em>"probe_session_id ps_7Qk2 expired after 10 min idle; target stm32f4-bench2 is free. Call probe_open again."</em> (b) <em>"stm32f4-bench2 is held by another session until 14:32 UTC (about 7 min). Use probes_list to find a free target."</em></p>
+<p><strong>Demo unit:</strong> the invariant lives in the server, not the client. The demo target is flagged <code>protected</code>. <code>firmware_flash</code> and <code>memory_write</code> on it require MRTR consent. If the client declared elicitation, return <code>input_required</code> with a form confirmation and a signed <code>requestState</code> bound to principal, target, image hash and a 2-minute TTL. If it didn't (pi), return <code>isError</code>: <em>"stm32f4-demo is protected; erasing it requires human confirmation, which this client can't provide."</em> No elicitation means no erase. Honest <code>destructiveHint</code> still lets pi's permission gate catch the unprotected boards.</p>
+<p><strong>Idempotency key:</strong> <code>firmware_flash</code>. A lost response followed by a retry would erase and reflash again, which is harmless at best and disruptive mid-test at worst.</p>
+</details>
+
+<h2>Read next</h2>
+<ul class="next-steps">
+  <li><strong>Primary source:</strong> <a href="https://modelcontextprotocol.io/specification/2026-07-28/basic/patterns/mrtr">MCP spec 2026-07-28, Multi Round-Trip Requests</a> (local clone only: <code>source-materials/modelcontextprotocol/docs/specification/2026-07-28/basic/patterns/mrtr.mdx</code>). Read "Server Requirements" closely; it's the security model in one list.</li>
+  <li><a href="https://modelcontextprotocol.io/specification/2026-07-28/server/tools">Spec: Tools</a>, section "Stateful Tools", one page on handles.</li>
+  <li>Back: <a href="0003-results-a-script-can-use.html">Lesson 3</a> · <a href="../reference/glossary.html">Glossary</a> · <a href="https://github.com/eggmasonvalue/learning-mcp/blob/main/QUESTIONS.md">QUESTIONS.md</a></li>
+</ul>
+
+<footer class="lesson-foot">Questions get answered in QUESTIONS.md. Next: <a href="0005-mcp-vs-cli.html">Lesson 5, MCP vs CLI vs both</a>.</footer>
+
+</main>
+<script src="../assets/quiz.js"></script>
+</body>
+</html>

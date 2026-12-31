@@ -1,0 +1,218 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lesson 3 · Results a script can use</title>
+<link rel="stylesheet" href="../assets/course.css">
+</head>
+<body>
+<main>
+<nav aria-label="Course navigation"><a href="../index.html">Course home</a></nav>
+
+<header class="lesson-head">
+  <p class="kicker">Lesson 3 · MCP for agent-first architects</p>
+  <h1>Results a script can use</h1>
+  <p class="subtitle">Descriptions that get found, outputs that compose, and errors a script can't ignore.</p>
+</header>
+
+<div class="objective"><b>The win:</b> you'll be able to write the contract of a single tool (description, input schema, output schema, error behaviour) so that a model-written script finds it, calls it right first time, uses its result without parsing, and notices and recovers when it fails. About 15 minutes.</div>
+
+<h2>Warm-up</h2>
+<div class="quiz" data-quiz="warm"></div>
+<noscript><p>JavaScript is required for this quiz.</p></noscript>
+<script type="application/json" id="warm">
+{ "questions": [
+  { "stem": "Rule of thumb from Lesson 2: what should the server own, and what the script?",
+    "options": ["Server owns discovery, script owns the permissions", "Server owns correctness, script owns composition", "Server owns composition, script owns validation"],
+    "answer": 1,
+    "feedback": ["Discovery is the harness's job; permissions are the host's.", "Invariants, ordered sequences, data gravity and secrets stay server-side; combining stays in the script.", "A script can skip validation; that's exactly why the server must own it."] },
+  { "stem": "Your tool is named story.get. What does a pi script call?",
+    "options": ["tools.mcp__site__story_get(...)", "tools.site.story.get(...)", "tools.mcp.site.story.get(...)"],
+    "answer": 0,
+    "feedback": ["Pi flattens to mcp__<server>__<tool> and turns every non-identifier character into _.", "MCP has no nested namespaces; dots are just characters.", "Same problem: there's no hierarchy, only server then tool."] },
+  { "stem": "In Lesson 1's four moments, which one does the outputSchema govern?",
+    "options": ["Found", "Called", "Composed"],
+    "answer": 2,
+    "feedback": ["Found is name + description.", "Called is inputSchema.", "Composed: the script uses the typed result directly."] }
+]}
+</script>
+
+<h2>How pi actually reads one tool</h2>
+
+<p>Lesson 1 named the four moments. This lesson zooms in on what each part of a single tool definition looks like <em>from inside the harness</em>. Pi's codemode docs are specific (<a href="https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/codemode.md">pi docs: codemode</a>):</p>
+
+<table>
+  <tr><th>Moment</th><th>What pi shows or does</th><th>Design pressure</th></tr>
+  <tr><td>Found</td><td><code>searchTools()</code> ranks by BM25. Search hits show up to 600 characters of the description.</td><td>Use the words the agent will <em>search for</em>, not your internal jargon.</td></tr>
+  <tr><td>Read</td><td><code>api("site")</code> shows each signature with only the <strong>first sentence</strong> of the description (marked <code>…</code> if there's more) and parameter notes cut at <strong>120 characters</strong>. Outputs are shown <strong>two levels deep</strong>.</td><td>First sentence = what it does and when to use it. Short parameter notes. Don't bury the useful fields three levels down.</td></tr>
+  <tr><td>Composed</td><td>The script gets the full <code>CallToolResult</code>: <code>content</code>, <code>structuredContent</code>, <code>isError</code>. Scripts get the complete result; direct calls see text truncated at 20 KB (<a href="https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/mcp.md">pi docs: MCP</a>).</td><td><code>structuredContent</code> + <code>outputSchema</code> is the thing the script codes against.</td></tr>
+  <tr><td>Recovered</td><td>A protocol error <em>rejects</em> (throws) in the script. A result with <code>isError: true</code> <em>resolves</em> normally inside scripts, though it's reported as an error for direct calls.</td><td>See below. This asymmetry is the most important thing in this lesson.</td></tr>
+</table>
+
+<h2>Descriptions: written for search, read one sentence at a time</h2>
+
+<p>A description is read in two places: search ranks the whole text, and <code>api()</code> shows only its first sentence. The script is written from the signature, so parameter names should be unambiguous on their own (<code>user_id</code>, not <code>user</code>). Structure every description the same way:</p>
+
+<pre><code>Sentence 1: verb + object + distinguishing condition, in search words.
+            "Search delivered and in-transit parcels by carrier, status or date range."
+Then:       facts the model can't infer: limits, ordering, side effects, lifetimes.
+            "Returns at most 50, newest first; use cursor for more. Read-only."</code></pre>
+
+<div class="callout">
+<p><strong>Facts, not coaching.</strong> A description should hold only what a capable model <em>cannot know</em> without you: what the tool does, its limits, its side effects, and what's true about your data. Leave out strategy ("call X before Y", "prefer small searches", "think carefully about…"), defensive repetition, and worked examples of obvious calls. Coaching was written to make up for weaker models. Today it costs context on every lookup and boxes in a model that would choose better on its own. The test for any sentence: <em>is it a fact about my system, or advice about how to think?</em> Keep facts. Cut advice.</p>
+</div>
+
+<p class="has-note">Units belong in the field name or the schema, not just the prose: <code>timeout_ms</code>, <code>volts</code>, <code>amount_minor_units</code>. A script reads the signature, and <code>timeout: number</code> invites a guess.<span class="sidenote">The schema is also the cheapest place for constraints: <code>enum</code>, <code>minimum</code>/<code>maximum</code>, <code>format: "date"</code>. Since 2026-07-28 the spec allows any JSON Schema 2020-12 keyword (<a href="https://modelcontextprotocol.io/specification/2026-07-28/changelog">changelog</a>).</span></p>
+
+<h2>Outputs: shape the return type like an API you'd want to call</h2>
+
+<p>The spec's contract is short. If you declare an <code>outputSchema</code>, servers MUST return conforming <code>structuredContent</code>, clients SHOULD validate it, and you SHOULD also include the serialized JSON as a text block for older clients (<a href="https://modelcontextprotocol.io/specification/2026-07-28/server/tools">spec: tools</a>). Inside that contract, the design choices are yours:</p>
+
+<table>
+  <tr><th>Principle</th><th>Why, for a script</th><th>Example</th></tr>
+  <tr><td><strong>Machine values, not display strings</strong></td><td>A script compares, sums, sorts. <code>"₹1,299.00"</code> can't be summed.</td><td><code>{amount_minor: 129900, currency: "INR"}</code>; ISO 8601 timestamps; enums for status</td></tr>
+  <tr><td><strong>A stable id for programs, a label for people</strong></td><td>In code mode the script passes ids from variable to variable, so whether an id is readable barely matters, but whether it stays stable does. The label is for the script's final return value, so the model and the user can read the answer without another lookup.</td><td><code>{parcel_id: "p_8f3k2", label: "Kindle case", carrier: "delhivery"}</code></td></tr>
+  <tr><td><strong>Stable, shallow shape</strong></td><td>Pi's <code>api()</code> shows two levels. The same fields always present (use <code>null</code>, don't omit) means the script needs no defensive checks.</td><td>Flat list items; nested only for genuine sub-objects</td></tr>
+  <tr><td><strong>Explicit truncation</strong></td><td>A script can't know a list was cut unless you say so. Stay under size caps by returning <em>fewer whole items</em>, never by cutting text mid-item, so the cursor points at the first item left out.</td><td><code>{items: [...], next_cursor: "c_2", total: 312}</code></td></tr>
+  <tr><td><strong>Size knobs with sane defaults</strong></td><td>Results still cross the wire into a sandbox with finite memory (data gravity, Lesson 2), and direct-calling hosts put them straight into context.</td><td><code>limit</code> defaults to 50; <code>fields</code> to opt in to heavy parts</td></tr>
+</table>
+
+<p>When a <em>script</em> reads the result, the question of output format goes away: it's structured JSON. Hosts that call tools directly still need something readable, and that's what the spec's pairing of <code>structuredContent</code> with serialized text covers.</p>
+
+<p>A common pattern pulls the other way: a <code>response_format: "markdown" | "json"</code> argument that defaults to Markdown, with <code>outputSchema</code> declared only on tools that always return JSON. That suits a model reading results directly. In code mode it backfires: a script that doesn't know to pass <code>"json"</code> gets prose, and with no <code>outputSchema</code>, <code>api()</code> shows no return type to code against. Always return <code>structuredContent</code> + <code>outputSchema</code>, and let the text block serve older hosts.</p>
+
+<h2>Errors: the asymmetry that bites</h2>
+
+<p>The spec has two error channels (<a href="https://modelcontextprotocol.io/specification/2026-07-28/server/tools">spec: tools, Error Handling</a>):</p>
+
+<table>
+  <tr><th></th><th>Protocol error (JSON-RPC <code>error</code>)</th><th>Tool execution error (<code>isError: true</code>)</th></tr>
+  <tr><td>For</td><td>Unknown tool, malformed request, server crash</td><td>Input validation, business rules, upstream API failures</td></tr>
+  <tr><td>Does the model see it?</td><td>Clients <em>MAY</em> pass it on</td><td>Clients <em>SHOULD</em> pass it on, "to enable self-correction"</td></tr>
+  <tr><td>In a pi script</td><td>The call <strong>throws</strong></td><td>The call <strong>resolves</strong>. The script must check <code>isError</code>.</td></tr>
+</table>
+
+<p class="has-note">Input validation moved to the <code>isError</code> side deliberately. SEP-1303 showed Cursor resending a past date three times because a bare <code>-32602 Invalid params</code> never told the model <em>why</em> (<a href="https://github.com/modelcontextprotocol/modelcontextprotocol/blob/main/seps/1303-input-validation-errors-as-tool-execution-errors.md">SEP-1303</a>). An error message is a prompt: say what was wrong, what's valid, and what to try.<span class="sidenote">Bad: <code>"Invalid params"</code>. Good: <code>"from_date 2025-12-12 is in the past; today is 2026-12-30. Use a date on or after today."</code></span></p>
+
+<p>Now the trap. A model-written script often looks like this:</p>
+
+<pre><code>const r = await tools.mcp__parcels__parcels_search({ status: "delayed" });
+return r.structuredContent.items.map(p =&gt; p.label);   // what if isError?</code></pre>
+
+<p>If the call failed with <code>isError</code>, the script didn't throw. It went on to read a result that isn't there. Best case it crashes with <code>cannot read 'items' of undefined</code>, and your carefully written error message is lost behind a TypeError. Worst case, you returned something that <em>looks like</em> a valid empty list and the agent confidently reports "no delayed parcels".</p>
+
+<div class="callout">
+<p><strong>Rule: an error must never look like a success.</strong></p>
+<ul>
+  <li>Never encode failure as an empty or default success shape. "Upstream carrier API down" is <code>isError</code>, not <code>{items: []}</code>.</li>
+  <li>Put the actionable message in the text content, so both readers get it: the model on a direct call, and the script if it logs <code>r.content</code>.</li>
+  <li>Say in the description when partial results are possible, and model it explicitly in the output (<code>{items, failed_sources: ["bluedart"]}</code>) rather than as silent omission.</li>
+</ul>
+</div>
+
+<p class="has-note">Treat that last point as design judgement rather than spec text: the spec doesn't say whether <code>outputSchema</code> applies to error results. Clients validate <code>structuredContent</code> against it, so a half-filled "error object" in <code>structuredContent</code> risks failing validation. Keep errors in <code>content</code> with <code>isError: true</code>, and keep <code>structuredContent</code> for real results.<span class="sidenote">Reading the spec closely, the safe pattern is: on success, structuredContent + text; on failure, isError + text only.</span></p>
+
+<h2>Annotations: hints, not guarantees</h2>
+
+<p><code>readOnlyHint</code>, <code>destructiveHint</code>, <code>idempotentHint</code> and <code>openWorldHint</code> drive pi's permission extensions and help clients decide whether a retry after a lost response is safe (<a href="https://modelcontextprotocol.io/specification/2026-07-28/server/tools">spec: tools</a>). Clients MUST treat them as untrusted unless the server is trusted, so they're never a security boundary. The server still enforces everything. Set them honestly anyway. They're what lets a host auto-approve your read path and confirm your destructive one.</p>
+
+<p><strong>Mind the defaults.</strong> Omitted annotations are pessimistic. <code>readOnlyHint</code> defaults to <code>false</code>, <code>destructiveHint</code> to <code>true</code>, <code>openWorldHint</code> to <code>true</code>, and <code>idempotentHint</code> to <code>false</code> (<code>destructiveHint</code> and <code>idempotentHint</code> only mean anything when <code>readOnlyHint</code> is false) (<a href="https://github.com/modelcontextprotocol/modelcontextprotocol/blob/main/schema/2026-07-28/schema.ts">schema.ts, ToolAnnotations</a>). A tool with no annotations is presumed to be a destructive, non-idempotent, open-world write, so a careful host will confirm every call to it.</p>
+
+<h2>Check yourself</h2>
+<div class="quiz" data-quiz="q3"></div>
+<noscript><p>JavaScript is required for this quiz.</p></noscript>
+<script type="application/json" id="q3">
+{ "questions": [
+  { "stem": "A pi script calls your tool and the result has isError: true. What happens in the script?",
+    "options": ["The call throws an Error immediately", "The call resolves; the script must check", "Pi retries the call once automatically"],
+    "answer": 1,
+    "feedback": ["Only protocol errors, blocks and invalid arguments reject; isError results resolve.", "isError resolves inside scripts, so a careless script reads on as if it succeeded.", "Pi doesn't retry tool calls; the server may already have acted."] },
+  { "stem": "The carrier API is down. Which response is worst for a code-mode agent?",
+    "options": ["isError with 'carrier API unavailable, retry later'", "A JSON-RPC internal error response", "Success with an empty items list"],
+    "answer": 2,
+    "feedback": ["That's the right channel with an actionable message.", "Not ideal, but the script at least throws and sees a failure.", "An error disguised as success: the agent confidently reports 'nothing found'."] },
+  { "stem": "Pi's api() shows your description truncated. Which part is most likely visible?",
+    "options": ["Only the first sentence", "Only the last paragraph", "Only the parameter list"],
+    "answer": 0,
+    "feedback": ["Signatures carry the first sentence, marked with an ellipsis when there's more.", "Truncation keeps the start, not the end.", "Parameters are shown, but the question is which part of the description survives."] },
+  { "stem": "Your tool returns price: \"₹1,299.00\". What's the main problem for a script?",
+    "options": ["Unicode is not allowed in structuredContent", "It can't be summed or compared without parsing", "Prices must be returned as resource links"],
+    "answer": 1,
+    "feedback": ["Unicode is fine in JSON.", "Display strings break composition; return minor units plus a currency code.", "No such rule; this is about machine-usable values."] },
+  { "stem": "Why did SEP-1303 move input validation failures to isError?",
+    "options": ["So models see why and can self-correct", "So JSON Schema can validate business rules", "So servers can skip validating their inputs"],
+    "answer": 0,
+    "feedback": ["Bare protocol errors hid the reason; models retried the same bad input.", "JSON Schema still can't express 'date must be in the future'; that's the point.", "Servers MUST still validate all inputs."] },
+  { "stem": "Your server is untrusted. How should a host treat destructiveHint: false?",
+    "options": ["As proof the tool is safe to auto-run", "As a hint it must not rely on", "As a reason to reject the whole server"],
+    "answer": 1,
+    "feedback": ["Annotations from untrusted servers must be considered untrusted.", "Hints help UX and retry decisions, never security; the server enforces.", "Hints don't invalidate a server."] }
+]}
+</script>
+
+<h2>Design exercise: the parcel tracker on your phone</h2>
+
+<p>You had an agent build an Android app that reads courier SMS and emails and tracks your parcels. It now has an MCP server. Here is one tool, as the agent wrote it:</p>
+
+<pre><code>{
+  "name": "get_parcels",
+  "description": "This tool is used for getting the parcels from the database. It can filter them.",
+  "inputSchema": { "type": "object", "properties": {
+    "filter": { "type": "string", "description": "filter like 'delayed' or 'last week' or 'amazon'" },
+    "date":   { "type": "string" } } }
+}
+// success → { "content": [{ "type": "text",
+//   "text": "Found 3 parcels:\n1. Kindle case (Amazon) - DELAYED, exp 2 Jan\n2. ..." }] }
+// carrier API down → { "content": [{ "type": "text", "text": "Found 0 parcels." }] }
+// bad date → JSON-RPC error -32602 "Invalid params"</code></pre>
+
+<p><strong>Your task:</strong> rewrite the contract:</p>
+<ol>
+  <li>A description whose first sentence survives pi's truncation and matches likely searches.</li>
+  <li>An <code>inputSchema</code> with real fields: types, enums, units and formats in the schema.</li>
+  <li>An <code>outputSchema</code> plus an example <code>structuredContent</code>.</li>
+  <li>The exact response for "carrier API down" and for "date in wrong format".</li>
+  <li>Annotations, and one sentence on why.</li>
+</ol>
+
+<details class="reveal">
+<summary>Model answer (open only after writing yours)</summary>
+<pre><code>{
+  "name": "parcels_search",
+  "description": "Search tracked parcels by status, carrier, merchant or expected delivery date. Returns at most `limit` (default 25) newest first with next_cursor for more. If some carriers could not be refreshed, results are still returned and failed_carriers lists them. Read-only.",
+  "inputSchema": { "type": "object", "additionalProperties": false, "properties": {
+    "status":   { "type": "array", "items": { "enum": ["ordered","in_transit","out_for_delivery","delivered","delayed","returned"] } },
+    "carrier":  { "enum": ["amazon","delhivery","bluedart","ekart","india_post","other"] },
+    "merchant_query": { "type": "string", "description": "Case-insensitive match on merchant or item label" },
+    "expected_from": { "type": "string", "format": "date", "description": "ISO date, inclusive" },
+    "expected_to":   { "type": "string", "format": "date", "description": "ISO date, inclusive" },
+    "limit":  { "type": "integer", "minimum": 1, "maximum": 100, "default": 25 },
+    "cursor": { "type": "string" } } },
+  "outputSchema": { "type": "object", "required": ["items","next_cursor","failed_carriers"], "properties": {
+    "items": { "type": "array", "items": { "type": "object",
+      "required": ["parcel_id","label","merchant","carrier","status","expected_date","last_event_at"] } },
+    "next_cursor": { "type": ["string","null"] },
+    "failed_carriers": { "type": "array", "items": { "type": "string" } } } },
+  "annotations": { "readOnlyHint": true, "openWorldHint": true }
+}</code></pre>
+<p><strong>Example result:</strong> <code>{"items":[{"parcel_id":"p_8f3k2","label":"Kindle case","merchant":"Amazon","carrier":"amazon","status":"delayed","expected_date":"2027-01-02","last_event_at":"2026-12-29T18:04:00+05:30"}],"next_cursor":null,"failed_carriers":[]}</code>, plus the same JSON as a text block.</p>
+<p><strong>All carriers down</strong> → <code>isError: true</code>, text: <em>"Could not refresh any carrier (delhivery: timeout, amazon: 503). Cached data is 6 h old; retry in a few minutes or call with cached_only: true."</em> (If you offer <code>cached_only</code>, add it to the schema.) <strong>Some carriers down</strong> → success with <code>failed_carriers</code> filled, which is an explicit partial result, not a silent omission.</p>
+<p><strong>Bad date</strong> → <code>isError: true</code>, text: <em>"expected_from '2/1/27' is not an ISO date. Use YYYY-MM-DD, e.g. 2027-01-02."</em> Most of these never happen now, because <code>format: "date"</code> tells the model the format up front.</p>
+<p><strong>Annotations:</strong> <code>readOnlyHint</code> lets pi's permission gate auto-approve it. <code>openWorldHint</code> because it reaches external carrier APIs. Neither is a security guarantee.</p>
+<p>The open question you probably hit: <em>how does <code>cursor</code> work when the protocol has no sessions?</em> That's state, and it's Lesson 4.</p>
+</details>
+
+<h2>Read next</h2>
+<ul class="next-steps">
+  <li><strong>Primary source:</strong> <a href="https://modelcontextprotocol.io/specification/2026-07-28/server/tools">MCP spec 2026-07-28, Tools</a>, sections "Structured Content", "Output Schema" and "Error Handling" (local clone only: <code>source-materials/modelcontextprotocol/docs/specification/2026-07-28/server/tools.mdx</code>).</li>
+  <li><a href="https://github.com/modelcontextprotocol/modelcontextprotocol/blob/main/seps/1303-input-validation-errors-as-tool-execution-errors.md">SEP-1303</a>: four minutes, and a good example of why the spec changed.</li>
+  <li>Back: <a href="0002-how-many-tools.html">Lesson 2</a> · <a href="../reference/glossary.html">Glossary</a> · <a href="https://github.com/eggmasonvalue/learning-mcp/blob/main/QUESTIONS.md">QUESTIONS.md</a></li>
+</ul>
+
+<footer class="lesson-foot">Questions get answered in QUESTIONS.md. Next: <a href="0004-state-without-sessions.html">Lesson 4, state without sessions</a>.</footer>
+
+</main>
+<script src="../assets/quiz.js"></script>
+</body>
+</html>

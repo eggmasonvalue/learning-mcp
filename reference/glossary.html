@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Glossary · MCP for agent-first architects</title>
+<link rel="stylesheet" href="../assets/course.css">
+</head>
+<body>
+<main>
+<nav aria-label="Course navigation"><a href="../index.html">Course home</a></nav>
+<header class="lesson-head">
+  <p class="kicker">Reference</p>
+  <h1>Glossary</h1>
+  <p class="subtitle">The canonical vocabulary for this course. Every lesson uses these terms with exactly these meanings. Spec revision: <code>2026-07-28</code>.</p>
+</header>
+
+<h2>Roles</h2>
+<dl class="glossary">
+  <dt>Host</dt>
+  <dd>The application the user runs: pi, OpenCode, Claude Code, the Gemini app. It owns the conversation and the model, and enforces consent and security. It creates one client per server. <span class="src"><a href="https://modelcontextprotocol.io/specification/2026-07-28/architecture">spec: architecture</a></span></dd>
+  <dt>Client</dt>
+  <dd>A connector inside the host that talks to exactly one server and attaches protocol version and capabilities to every request. You don't build these. <span class="src">spec: architecture</span></dd>
+  <dt>Server</dt>
+  <dd>What you architect: a focused provider of tools, resources and prompts. It never sees the full conversation and can't see into other servers. <span class="src">spec: architecture, design principle 3</span></dd>
+  <dt>Harness</dt>
+  <dd>Course term (not a spec term) for the host's agent loop plus its tool machinery: code mode, tool search, pinning, sandbox.</dd>
+</dl>
+
+<h2>Server primitives</h2>
+<dl class="glossary">
+  <dt>Tool <span class="status current">model-controlled</span></dt>
+  <dd>An executable function the model decides to invoke. This is the main lever in agent-first design. <span class="src"><a href="https://modelcontextprotocol.io/specification/2026-07-28/server">spec: server overview</a></span></dd>
+  <dt>Resource <span class="status current">application-controlled</span></dt>
+  <dd>Data addressed by URI that the host attaches as context, e.g. file contents or git history. <span class="src">spec: server overview</span></dd>
+  <dt>Prompt <span class="status current">user-controlled</span></dt>
+  <dd>A template the user explicitly picks, e.g. a slash command. <span class="src">spec: server overview</span></dd>
+</dl>
+
+<h2>Anatomy of a tool</h2>
+<dl class="glossary">
+  <dt><code>name</code></dt>
+  <dd>Unique within a server. 1–128 chars, from <code>[A-Za-z0-9_.-]</code>. Hosts typically prefix it with a server id to avoid collisions, e.g. <code>mcp__linear__list_issues</code> in pi. <span class="src"><a href="https://modelcontextprotocol.io/specification/2026-07-28/server/tools">spec: tools</a></span></dd>
+  <dt><code>description</code></dt>
+  <dd>Prose documentation of the tool. Under deferred loading it's also the text the harness's search ranks against.</dd>
+  <dt><code>inputSchema</code></dt>
+  <dd>JSON Schema (2020-12 default) for the arguments: effectively the parameter list of the function signature.</dd>
+  <dt><code>outputSchema</code></dt>
+  <dd>Optional JSON Schema for the result. If you declare it, your <code>structuredContent</code> MUST conform to it. Effectively the return type.</dd>
+  <dt><code>structuredContent</code></dt>
+  <dd>The result as a JSON value that code can use directly. Servers SHOULD also return the serialized JSON in a text block for backwards compatibility.</dd>
+  <dt><code>content</code></dt>
+  <dd>Unstructured result items: text, image, audio, resource links, embedded resources.</dd>
+  <dt><code>annotations</code></dt>
+  <dd>Behaviour hints such as <code>readOnlyHint</code> and <code>idempotentHint</code>, used e.g. to decide whether a retry is safe. Clients MUST treat them as untrusted unless the server is trusted.</dd>
+  <dt><code>isError</code></dt>
+  <dd>Marks a <em>tool execution error</em> that the model can act on (input validation, business rule, upstream failure), as opposed to a JSON-RPC <em>protocol error</em> (unknown tool, malformed request, server crash). In a pi script, an <code>isError</code> result <em>resolves</em> and a protocol error <em>throws</em>. <span class="src">spec: tools · SEP-1303 · Lesson 3</span></dd>
+</dl>
+
+<h2>Protocol mechanics (2026-07-28)</h2>
+<dl class="glossary">
+  <dt>Stateless core</dt>
+  <dd>No <code>initialize</code> handshake and no sessions. Every request carries its own version, client info and capabilities in <code>_meta</code>. <span class="src"><a href="https://blog.modelcontextprotocol.io/posts/2026-07-28/">MCP blog</a></span></dd>
+  <dt><code>server/discover</code></dt>
+  <dd>An optional up-front call that returns the server's versions, capabilities and identity. Servers MUST implement it.</dd>
+  <dt><code>tools/list</code> · <code>tools/call</code></dt>
+  <dd>List the catalog (paginated, cacheable via <code>ttlMs</code>/<code>cacheScope</code>, SHOULD be in deterministic order) and invoke one tool.</dd>
+  <dt>Handle</dt>
+  <dd>A server-minted opaque id (e.g. <code>bsk_a1b2c3</code>) that the model passes back as an argument. It replaces session state. On authenticated servers it's a <em>name, not a capability</em> (re-authorize every call). On unauthenticated ones it's a bearer token (high entropy, bounded lifetime). Non-normative: on the wire it's just a string. <span class="src">spec: tools, Stateful Tools · Lesson 4</span></dd>
+  <dt><code>requestState</code></dt>
+  <dd>The opaque blob a server returns with <code>input_required</code> and the client echoes back on retry. It's attacker-controlled input: integrity-protect it, and bind it to principal, TTL and request. <span class="src">spec: MRTR · Lesson 4</span></dd>
+  <dt>Elicitation (form / URL mode)</dt>
+  <dd>A server asking the human for input via MRTR. Form mode collects structured data and MUST NOT request secrets. URL mode sends the user out of band (auth, payments). Only allowed if the client declares it; pi doesn't. <span class="src">spec: client/elicitation</span></dd>
+  <dt>MRTR <span class="status current">current</span></dt>
+  <dd>Multi Round-Trip Requests: the server returns <code>resultType: "input_required"</code>, and the client retries the call with <code>inputResponses</code>. This is how elicitation works without an open stream.</dd>
+  <dt>Roots · Sampling · Logging <span class="status deprecated">deprecated</span></dt>
+  <dd>They still work, with at least 12 months' notice before removal, but new designs shouldn't use them. Instead, pass paths as parameters, call LLM APIs directly, and log to stderr or OpenTelemetry. <span class="src">spec: changelog</span></dd>
+</dl>
+
+<h2>Deployment (Lesson 6)</h2>
+<dl class="glossary">
+  <dt>stdio / Streamable HTTP</dt>
+  <dd>The two standard transports. stdio: the host launches a subprocess, and credentials come from env. Streamable HTTP: one POST endpoint, with JSON or request-scoped SSE replies, no sessions, and no server-initiated requests. Semantics are identical on both. <span class="src">spec: transports</span></dd>
+  <dt>Protected Resource Metadata</dt>
+  <dd>What an OAuth-protected MCP server MUST publish: where its authorization server is. The MCP server is a resource server, not an identity provider. Tokens must be audience-bound and never passed through. <span class="src">spec: authorization</span></dd>
+  <dt><code>ttlMs</code> / <code>cacheScope</code></dt>
+  <dd>Caching hints that list results MUST carry: freshness lifetime, and <code>public</code> (shareable) vs <code>private</code> (per authorization context). <span class="src">spec: caching</span></dd>
+  <dt><code>Mcp-Method</code> / <code>Mcp-Name</code></dt>
+  <dd>HTTP headers mirroring the method and tool/resource name so gateways can route without parsing bodies. <span class="src">spec: Streamable HTTP</span></dd>
+</dl>
+
+<h2>Extensions (Lesson 7)</h2>
+<dl class="glossary">
+  <dt>Extension</dt>
+  <dd>An optional, separately versioned spec (<code>io.modelcontextprotocol/&lt;name&gt;</code>), negotiated per request. Design rule: every extension feature needs a core fallback. <span class="src">SEP-2133</span></dd>
+  <dt>Tasks</dt>
+  <dd><code>tools/call</code> may return <code>resultType: "task"</code>; the client polls <code>tasks/get</code>. Fallback: job-handle tools (start/status/cancel). <span class="src">SEP-2663</span></dd>
+  <dt>Events</dt>
+  <dd>Typed event subscriptions (poll / push / webhook) with cursors for resume, so agents can react to things happening. Fallback: a <code>changes(since_cursor)</code> tool. <span class="src">SEP-3415</span></dd>
+  <dt>MCP Apps</dt>
+  <dd>Sandboxed HTML UI as <code>ui://</code> resources referenced by tools. For humans; every UI action must also be a tool. <span class="src">SEP-1865</span></dd>
+  <dt>Skills over MCP</dt>
+  <dd>Agent Skills served as <code>skill://</code> resources plus <code>skills/list</code>/<code>skills/get</code>. Domain knowledge yes, invariants no. <span class="src">SEP-2640</span></dd>
+  <dt>Server Card</dt>
+  <dd>Static JSON describing a remote server for discovery before connecting, at <code>&lt;mcp-url&gt;/server-card</code>. Live <code>server/discover</code> wins on conflict. <span class="src">SEP-2127</span></dd>
+</dl>
+
+<h2>Consumption side (harness practice, not spec)</h2>
+<dl class="glossary">
+  <dt>Code mode</dt>
+  <dd>The model writes a script (usually JS/TS) that calls tools as functions in a sandbox. Only the script's return value enters context. <span class="src"><a href="https://anoma.ly/notes/codemode/">Anomaly</a> · <a href="https://www.anthropic.com/engineering/code-execution-with-mcp">Anthropic</a></span></dd>
+  <dt>Deferred loading / tool search</dt>
+  <dd>Tool definitions stay out of context until the model searches for them. OpenCode uses field-weighted BM25 over a catalog. <span class="src">Anomaly</span></dd>
+  <dt>Pinning</dt>
+  <dd>Marking a tool as always loaded, i.e. exempt from deferral. <span class="src">Anomaly</span></dd>
+  <dt>Exposure (pi)</dt>
+  <dd>How pi presents a server's tools to the model: <code>codemode</code> (default; callable from scripts, found via <code>api()</code>), <code>deferred</code> (loaded by <code>tool_search</code>), <code>direct</code> (declared like a built-in), <code>hidden</code>. <span class="src"><a href="https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/mcp.md">pi docs: MCP</a></span></dd>
+  <dt><code>api()</code> (pi)</dt>
+  <dd>The codemode lookup that returns a namespace's TypeScript signatures. Above about 6,000 characters it returns only tool names. <span class="src"><a href="https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/codemode.md">pi docs: codemode</a></span></dd>
+  <dt>Server-side code mode</dt>
+  <dd>The server itself exposes only <code>search</code> + <code>execute</code> and runs model-written code against its API. <span class="src"><a href="https://blog.cloudflare.com/code-mode-mcp/">Cloudflare</a></span></dd>
+</dl>
+
+<h2>Design vocabulary (course terms)</h2>
+<dl class="glossary">
+  <dt>Atomic tool</dt>
+  <dd>One typed primitive that's safe to combine freely, e.g. <code>chapter_get</code>. In code mode, the agent's script does the composing. <span class="src">Lesson 2</span></dd>
+  <dt>Workflow tool</dt>
+  <dd>One tool that runs an ordered multi-step sequence server-side, e.g. <code>story_publish</code>. <span class="src">Lesson 2</span></dd>
+  <dt>Correctness boundary</dt>
+  <dd>The line between what the server must own (invariants, ordered sequences, data gravity, secrets) and what a script may compose. Rule: <em>the server owns correctness, the script owns composition.</em> <span class="src">Lesson 2</span></dd>
+  <dt>Error-as-success</dt>
+  <dd>Anti-pattern: reporting a failure as a valid-looking result (e.g. <code>{items: []}</code> when the upstream API is down). Agents then confidently report wrong answers. <span class="src">Lesson 3</span></dd>
+  <dt>Lease</dt>
+  <dd>A handle to an exclusive resource (a probe, a device), with idle expiry so crashed agents can't hold it forever. <span class="src">Lesson 4</span></dd>
+  <dt>Ambient state</dt>
+  <dd>Anti-pattern: implicit "current" state (<code>select_target</code> then <code>read_memory</code>). It breaks under parallel calls, sub-agents and reconnects. Every call should name what it acts on. <span class="src">Lesson 4</span></dd>
+  <dt>Boundary rule (MCP vs CLI)</dt>
+  <dd>CLI when the agent already lives where the capability lives. MCP when it must cross a machine, trust or typing boundary. Both from one typed core with translating adapters. <span class="src">Lesson 5</span></dd>
+  <dt>OpenAPI spec</dt>
+  <dd>A machine-readable description of an HTTP API. One possible source of truth to generate MCP tools and CLI subcommands from; generated output is a draft, not a design. <span class="src">Lesson 5 · Q7</span></dd>
+  <dt>Server brief</dt>
+  <dd>The design artefact you hand an implementing agent: contracts, invariants, state, errors, surfaces, extensions, overrides, acceptance evals. No implementation details. <span class="src">Lesson 8</span></dd>
+  <dt>Data gravity</dt>
+  <dd>When data is too big to move into the sandbox, the computation goes to the data: aggregate server-side. <span class="src">Lesson 2</span></dd>
+</dl>
+
+<footer class="lesson-foot">Updated as lessons introduce terms. Lessons: <a href="../lessons/0001-your-reader-is-a-program.html">1</a> · <a href="../lessons/0002-how-many-tools.html">2</a> · <a href="../lessons/0003-results-a-script-can-use.html">3</a> · <a href="../lessons/0004-state-without-sessions.html">4</a> · <a href="../lessons/0005-mcp-vs-cli.html">5</a> · <a href="../lessons/0006-deployment.html">6</a> · <a href="../lessons/0007-extensions.html">7</a> · <a href="../lessons/0008-briefing-an-agent.html">8</a>.</footer>
+</main>
+</body>
+</html>

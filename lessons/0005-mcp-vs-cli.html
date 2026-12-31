@@ -1,0 +1,169 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lesson 5 · MCP vs CLI vs both</title>
+<link rel="stylesheet" href="../assets/course.css">
+</head>
+<body>
+<main>
+<nav aria-label="Course navigation"><a href="../index.html">Course home</a></nav>
+
+<header class="lesson-head">
+  <p class="kicker">Lesson 5 · MCP for agent-first architects</p>
+  <h1>MCP vs CLI vs both</h1>
+  <p class="subtitle">Two product interfaces for agents, what each one assumes, and how to ship both from one core.</p>
+</header>
+
+<div class="objective"><b>The win:</b> for any capability you'll be able to decide whether agents should reach it through a CLI, an MCP server or both, give the reason in one sentence, and lay out a single core that serves both without the two drifting apart. About 15 minutes.</div>
+
+<h2>Warm-up</h2>
+<div class="quiz" data-quiz="warm"></div>
+<noscript><p>JavaScript is required for this quiz.</p></noscript>
+<script type="application/json" id="warm">
+{ "questions": [
+  { "stem": "On an unauthenticated tailnet server, what is a handle effectively?",
+    "options": ["A name re-checked against the caller", "A bearer token: unguessable and short-lived", "A cursor the client must never see"],
+    "answer": 1,
+    "feedback": ["That's the authenticated case; here there's no caller identity to check.", "Whoever holds it can use it, so give it high entropy and a bounded lifetime.", "Handles are carried by the model as ordinary arguments."] },
+  { "stem": "Pi doesn't support elicitation. Your tool is missing a required board name. Best response?",
+    "options": ["isError naming the field and valid options", "An input_required result with a form", "Silently use the last board selected"],
+    "answer": 0,
+    "feedback": ["The model is the default asker: it knows, or asks the user itself.", "Servers MUST NOT send input requests the client hasn't declared support for.", "Ambient state, and a silent guess on hardware."] },
+  { "stem": "Your list tool needs more than one page. Where does the position live?",
+    "options": ["In the connection the client keeps open", "In a server table keyed by session id", "In an opaque cursor the caller passes back"],
+    "answer": 2,
+    "feedback": ["There are no sessions; any instance may serve the next call.", "No session ids exist; encode the position in the cursor itself.", "Opaque cursors carry the position (and filter), so no server table is needed."] }
+]}
+</script>
+
+<h2>Both are product interfaces, and both compose</h2>
+
+<p>Lesson 1's analogy was a CLI is to bash what MCP is to the harness. Lesson 1's Q&amp;A corrected the obvious overclaim: CLIs compose very well in bash. Pi's team credits "efficient bashisms" for why CLIs work so well for agents (<a href="https://earendil.com/posts/you-said-no-mcp/">Earendil</a>). In pi's codemode the gap narrows further, because a script can call <code>tools.bash</code> as well as MCP tools, and <code>bash</code> resolves to <code>{output, exit_code, truncated, …}</code> (<a href="https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/codemode.md">pi docs: codemode</a>). A codemode script can mix both.</p>
+
+<p>So asking which one composes doesn't settle anything. The useful question is: <strong>what does each interface assume about where the agent is, and what it's allowed to do?</strong></p>
+
+<h2>What each one assumes</h2>
+
+<table>
+  <tr><th>Assumption</th><th>CLI (+ a skill describing it)</th><th>MCP server</th></tr>
+  <tr><td><strong>Location</strong></td><td>The binary is on the machine where the agent's shell runs (or reached over ssh)</td><td>Local (stdio) <em>or</em> anywhere on the network (Streamable HTTP)</td></tr>
+  <tr><td><strong>Host capability</strong></td><td>Needs a shell. Phone apps, web chat apps and many sandboxed agents don't have one. Cloudflare calls a shell "a much broader attack surface than a sandboxed isolate" (<a href="https://blog.cloudflare.com/code-mode-mcp/">Cloudflare</a>).</td><td>Needs an MCP client. Your Gemini app's Swiggy/Zomato connectors are exactly this.</td></tr>
+  <tr><td><strong>What crosses between steps</strong></td><td>Text (or JSON if you print it). Shape known from docs or <code>--help</code>.</td><td>Typed values with a published <code>outputSchema</code></td></tr>
+  <tr><td><strong>Discovery</strong></td><td>A skill's description is loaded upfront; details come from running <code>--help</code></td><td>Harness search over names and descriptions, plus <code>api()</code> signatures, without executing anything</td></tr>
+  <tr><td><strong>Permissions</strong></td><td>Coarse: the host sees "a bash command", so gating means parsing command strings</td><td>Per tool, via annotations (<code>readOnlyHint</code>, <code>destructiveHint</code>)</td></tr>
+  <tr><td><strong>Identity and auth</strong></td><td>Whoever runs the shell; credentials in env vars or files you manage</td><td>Spec-defined OAuth over HTTP, per user (Lesson 6)</td></tr>
+  <tr><td><strong>Humans</strong></td><td>Directly usable by you at a terminal</td><td>Not directly; needs a host</td></tr>
+  <tr><td><strong>Ecosystem</strong></td><td>Pipes into <code>grep</code>, <code>jq</code>, <code>git</code>, <code>make</code>, the whole Unix toolbox</td><td>Composes with other MCP servers in a script</td></tr>
+</table>
+
+<h2>The decision</h2>
+
+<div class="callout">
+<p><strong>Rule: a CLI when the agent already lives where the capability lives. MCP when the capability has to cross a boundary</strong>: a machine boundary (another box on your tailnet, a cloud service), a trust boundary (a different user, scoped permissions, a host with no shell), or a typing boundary (the consumer is a script that needs a contract, not a human reading prose). Ship <strong>both</strong> when you're on both sides, which for agent-first products is most of the time.</p>
+</div>
+
+<table>
+  <tr><th>Capability</th><th>Choice</th><th>Why</th></tr>
+  <tr><td>A log-decoding tool you run on your laptop, used by pi on that laptop</td><td>CLI + skill</td><td>Same machine, a shell is available, it pipes into <code>grep</code>, and you use it too. MCP adds a process and a protocol for nothing.</td></tr>
+  <tr><td>The flashing station on a Raspberry Pi (Lesson 4)</td><td>Both</td><td>Agents on other tailnet machines need MCP (machine boundary, leases, typed results). On the Pi itself a CLI is handy for you and for local scripts.</td></tr>
+  <tr><td>Your parcel tracker on Android</td><td>MCP</td><td>The capability lives on a phone; the agent doesn't. Phone-side hosts have no shell.</td></tr>
+  <tr><td>Your story-site CMS, used by you, pi, and a friend's agent</td><td>MCP (+ CLI for you)</td><td>Another user means a trust boundary: per-user auth and scoped permissions are MCP's job.</td></tr>
+</table>
+
+<p class="has-note">Notice what isn't on the list: "use MCP because it's the standard" or "use a CLI because it's lighter". The question is where the boundaries are, not which is fashionable.<span class="sidenote">Calibration check: as models improve, both interfaces get easier to use. What doesn't change with model capability is where the machines, users and trust boundaries are. That's why the rule is built on boundaries.</span></p>
+
+<h2>One core, several adapters</h2>
+
+<p>When you ship both, the failure mode is <strong>drift</strong>: the CLI gains a flag the MCP server lacks, error messages diverge, one surface quietly gets more capable than the other. That violates your own principle that agents get the exact capabilities a human gets, or more. The structure that prevents it:</p>
+
+<pre><code>             ┌──────────────────────────────┐
+             │  core: typed operations       │  ← the only place logic and invariants live
+             │  probe_open, firmware_flash…  │     (Lesson 2's correctness boundary)
+             └──────────────┬───────────────┘
+        ┌──────────────┬────┴─────────┬──────────────┐
+   MCP adapter    CLI adapter     HTTP API        GUI / app
+   tools/list     subcommands     (+ OpenAPI)     (for humans)
+   structuredContent  --json      JSON bodies</code></pre>
+
+<p>Adapters translate and never decide. For the CLI adapter to stay at parity with MCP:</p>
+
+<table>
+  <tr><th>MCP concept</th><th>CLI equivalent</th></tr>
+  <tr><td>Tool name <code>firmware_flash</code></td><td>Subcommand <code>bench firmware flash</code>, same name, same arguments</td></tr>
+  <tr><td><code>inputSchema</code></td><td>Flags generated from the same schema (types, enums, required)</td></tr>
+  <tr><td><code>structuredContent</code> matching <code>outputSchema</code></td><td><code>--json</code> prints <em>exactly</em> that object; the default output is a human rendering of it</td></tr>
+  <tr><td><code>isError: true</code> + actionable text</td><td>Non-zero exit code + the same text on stderr</td></tr>
+  <tr><td>Annotations</td><td>No equivalent. A real loss on the CLI side, so document destructive commands in the skill.</td></tr>
+  <tr><td>Handles</td><td>Printed ids, passed back as flags (<code>--session ps_7Qk2</code>)</td></tr>
+</table>
+
+<h3>Where OpenAPI fits</h3>
+
+<p>You'll hear "ship an OpenAPI spec that's also an MCP server and a CLI". An OpenAPI spec is a machine-readable description of an HTTP API, and generators can derive MCP tools and CLI subcommands from it (<a href="https://github.com/eggmasonvalue/learning-mcp/blob/main/QUESTIONS.md#q7-people-say-the-best-way-to-ship-for-agents-is-an-openapi-spec-thats-an-mcp-server-and-a-cli-as-well-what-is-an-openapi-spec-and-how-much-do-i-need-to-know-about-it">Q7</a> has the details). In the picture above it's one way to write down the core's operations, and only when an HTTP API exists. Two cautions from earlier lessons apply. One endpoint → one tool gives you at best an atomic surface without your correctness boundary (Lesson 2). And descriptions copied from developer docs carry coaching, not facts (Lesson 3). The source of truth can equally be the MCP tool definitions themselves or a typed core library. What matters is that there is <em>one</em>.</p>
+
+<h3>Skills vs MCP descriptions</h3>
+
+<p>A CLI paired with a skill and an MCP server with good descriptions do the same discovery job in different packaging. The skill is a document the harness loads on demand; MCP descriptions travel in the protocol and are searchable per tool. If you ship both, generate the skill from the same source as the tool descriptions, so the facts can't diverge. (There's also an MCP Skills extension in progress: Lesson 7.)</p>
+
+<h2>Check yourself</h2>
+<div class="quiz" data-quiz="q5"></div>
+<noscript><p>JavaScript is required for this quiz.</p></noscript>
+<script type="application/json" id="q5">
+{ "questions": [
+  { "stem": "In a pi codemode script, can the agent compose a CLI with MCP tools?",
+    "options": ["No, scripts can only call MCP tools", "Yes, but only by parsing raw stdout text", "Yes, bash resolves to an object with output and exit_code"],
+    "answer": 2,
+    "feedback": ["Scripts can call any of pi's tools, including bash.", "The call returns structured metadata, though output itself is text.", "Composition isn't the differentiator; the boundaries are."] },
+  { "stem": "Which capability most clearly needs MCP rather than a CLI?",
+    "options": ["A log decoder used on your own laptop", "A phone app's data, used by an agent elsewhere", "A formatter you also run by hand daily"],
+    "answer": 1,
+    "feedback": ["Same machine plus shell: CLI + skill is enough.", "Machine boundary plus a host with no shell: that's MCP's job.", "Local and human-used: CLI wins."] },
+  { "stem": "You ship both a CLI and MCP. What prevents capability drift?",
+    "options": ["One typed core; adapters only translate", "Separate teams owning each surface", "Generating the CLI from the MCP's text output"],
+    "answer": 0,
+    "feedback": ["Logic and invariants live once; every surface derives from it.", "That's the recipe for drift.", "Text output is the least stable contract; derive from the schema."] },
+  { "stem": "What's the CLI equivalent of isError: true with an actionable message?",
+    "options": ["Exit code 0 with the message on stdout", "Non-zero exit code with the same text on stderr", "Printing an error key inside the JSON output"],
+    "answer": 1,
+    "feedback": ["Exit 0 means success: error-as-success again.", "Failure signalled where scripts check it, with the same actionable text.", "That hides the failure from anything checking the exit code."] },
+  { "stem": "What does the CLI side lose that MCP has?",
+    "options": ["The ability to return JSON at all", "Composition with other tools", "Per-tool permission annotations"],
+    "answer": 2,
+    "feedback": ["--json works fine.", "CLIs compose excellently.", "A host sees 'a bash command'; it can't tell read-only from destructive without parsing."] }
+]}
+</script>
+
+<h2>Design exercise: your notes vault</h2>
+
+<p>You keep a Markdown notes vault synced between your laptop and phone. You want: full-text and tag search, create/append notes, link notes, and a "daily digest" of what changed. Consumers: pi on the laptop, an agent app on your phone, and occasionally a friend's agent that may read (only) your <code>shared/</code> folder.</p>
+
+<ol>
+  <li>For each consumer, decide CLI, MCP or both, with the boundary that decides it.</li>
+  <li>Sketch the core's operations (names, key inputs, outputs).</li>
+  <li>Write the CLI ↔ MCP mapping for <code>notes_append</code>, including the error case "note is locked by sync".</li>
+  <li>Where does the "friend can only read <code>shared/</code>" rule live, and why there?</li>
+</ol>
+
+<details class="reveal">
+<summary>Model answer (open only after writing yours)</summary>
+<p><strong>Consumers:</strong> pi on the laptop → CLI + skill <em>or</em> MCP over stdio. Same machine, so either works. Pick MCP if you want typed results and per-tool permission gates in codemode, or the CLI if you'll also use it by hand (probably both). Phone agent → MCP (machine boundary, no shell). Friend's agent → MCP over HTTP with per-user auth (trust boundary).</p>
+<p><strong>Core:</strong> <code>notes_search(query?, tags?, folder?, cursor?) → {items:[{note_id, path, title, snippet, updated_at}], next_cursor}</code> · <code>note_get(note_id) → {note_id, path, body_markdown, tags, links, revision}</code> · <code>note_create(path, body_markdown, tags?)</code> · <code>note_append(note_id, text, expected_revision)</code> · <code>notes_link(from_id, to_id)</code> · <code>notes_changes(since) → {changes:[…], next_cursor}</code>. The "daily digest" is a script composing <code>notes_changes</code>, not a tool (the script owns composition).</p>
+<p><strong>Mapping for append:</strong> MCP <code>note_append {note_id, text, expected_revision}</code> ↔ CLI <code>notes append &lt;note_id&gt; --text … --expected-revision 41 [--json]</code>. Success: <code>structuredContent {note_id, revision: 42}</code> ↔ <code>--json</code> prints the same object. Locked: <code>isError</code>, "note n_83 is locked by sync (started 4 s ago); retry in a few seconds" ↔ exit code 75 (temporary failure) and the same text on stderr.</p>
+<p><strong>The sharing rule</strong> lives in the <em>core</em>, checked on every operation against the caller's identity, which the HTTP adapter supplies from auth. It doesn't belong in the MCP adapter (the CLI would bypass it) or in tool descriptions (that's coaching, and not enforcement). Server owns correctness.</p>
+</details>
+
+<h2>Read next</h2>
+<ul class="next-steps">
+  <li><strong>Primary source:</strong> <a href="https://blog.cloudflare.com/code-mode-mcp/">Cloudflare, Code Mode MCP</a>, section "Comparing approaches to context reduction" (CLIs vs tool search vs code mode, in four paragraphs).</li>
+  <li><a href="https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/codemode.md">pi docs: codemode</a>, section "Call tools": how <code>bash</code> and MCP tools resolve inside a script.</li>
+  <li>Back: <a href="0004-state-without-sessions.html">Lesson 4</a> · <a href="../reference/glossary.html">Glossary</a> · <a href="https://github.com/eggmasonvalue/learning-mcp/blob/main/QUESTIONS.md">QUESTIONS.md</a> (Q7: what OpenAPI is and how much you need)</li>
+</ul>
+
+<footer class="lesson-foot">Next: <a href="0006-deployment.html">Lesson 6, deployment: same machine, tailnet, public</a>.</footer>
+
+</main>
+<script src="../assets/quiz.js"></script>
+</body>
+</html>

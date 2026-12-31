@@ -1,0 +1,177 @@
+/* Shared stylesheet for every lesson and reference document. */
+:root {
+  --ink: #1d1d1b;
+  --muted: #6b6b66;
+  --paper: #fffff8;
+  --rule: #d9d6c8;
+  --accent: #a33b20;
+  --accent-soft: #f6e9e2;
+  --ok: #2f6b3a;
+  --ok-soft: #e5f0e3;
+  --bad: #8a2a1c;
+  --bad-soft: #f7e4e0;
+  --code-bg: #f3f1e7;
+  --measure: 40rem;
+  --serif: "Iowan Old Style", "Palatino Linotype", Palatino, "Book Antiqua", Georgia, serif;
+  --sans: "Segoe UI", system-ui, -apple-system, sans-serif;
+  --mono: "Cascadia Code", Consolas, "SF Mono", Menlo, monospace;
+}
+
+* { box-sizing: border-box; }
+
+html { font-size: 18px; }
+
+body {
+  margin: 0;
+  background: var(--paper);
+  color: var(--ink);
+  font-family: var(--serif);
+  line-height: 1.55;
+  -webkit-font-smoothing: antialiased;
+}
+
+main {
+  max-width: calc(var(--measure) + 16rem);
+  margin: 0 auto;
+  padding: 3rem 1.5rem 5rem;
+}
+
+main > * { max-width: var(--measure); }
+main > .wide, main > table, main > .figure { max-width: 100%; }
+
+nav[aria-label="Course navigation"] { margin-bottom: 1.5rem; font-family: var(--sans); font-size: 0.85rem; }
+header.lesson-head { margin-bottom: 2.5rem; }
+.kicker {
+  font-family: var(--sans);
+  font-size: 0.72rem;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--accent);
+  margin: 0 0 0.4rem;
+}
+h1 { font-weight: 400; font-size: 2.2rem; line-height: 1.15; margin: 0 0 0.6rem; }
+.subtitle { font-style: italic; color: var(--muted); font-size: 1.15rem; margin: 0; }
+h2 {
+  font-weight: 400; font-style: italic; font-size: 1.45rem;
+  margin: 2.8rem 0 0.8rem; padding-top: 0.6rem; border-top: 1px solid var(--rule);
+}
+h3 { font-weight: 600; font-size: 1.05rem; margin: 1.8rem 0 0.4rem; }
+p, li { hyphens: auto; }
+a { color: var(--accent); text-decoration-thickness: 1px; text-underline-offset: 2px; }
+strong { font-weight: 600; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+code, pre { font-family: var(--mono); font-size: 0.8rem; }
+code { background: var(--code-bg); padding: 0.05rem 0.3rem; border-radius: 3px; }
+pre {
+  background: var(--code-bg); padding: 0.9rem 1rem; border-radius: 4px;
+  overflow-x: auto; line-height: 1.45; border-left: 3px solid var(--rule);
+}
+pre code { background: none; padding: 0; }
+
+/* Margin notes: sit in the right gutter on wide screens, inline on narrow. */
+.sidenote {
+  font-family: var(--sans); font-size: 0.78rem; line-height: 1.4; color: var(--muted);
+  display: block; margin: 0.6rem 0; padding-left: 0.8rem; border-left: 2px solid var(--rule);
+}
+@media (min-width: 62rem) {
+  .has-note { position: relative; }
+  .has-note > .sidenote {
+    position: absolute; left: calc(var(--measure) + 2rem); top: 0; width: 13rem;
+    margin: 0; padding-left: 0.8rem;
+  }
+}
+
+.callout {
+  background: var(--accent-soft); border-left: 3px solid var(--accent);
+  padding: 0.9rem 1.1rem; margin: 1.5rem 0; border-radius: 0 4px 4px 0;
+}
+.callout > :first-child { margin-top: 0; }
+.callout > :last-child { margin-bottom: 0; }
+
+.objective {
+  font-family: var(--sans); font-size: 0.9rem; border: 1px solid var(--rule);
+  padding: 0.8rem 1rem; border-radius: 4px; margin: 1.5rem 0;
+}
+.objective b { color: var(--accent); }
+
+table {
+  border-collapse: collapse; width: 100%; margin: 1.2rem 0 1.6rem;
+  font-size: 0.88rem; font-family: var(--sans);
+}
+th, td { text-align: left; vertical-align: top; padding: 0.45rem 0.7rem; border-bottom: 1px solid var(--rule); }
+th { font-weight: 600; border-bottom: 2px solid var(--ink); }
+td code { font-size: 0.78rem; }
+
+@media screen and (max-width: 48rem) {
+  main { padding-inline: 1rem; overflow-wrap: anywhere; }
+  table { table-layout: fixed; }
+  th, td { padding-inline: 0.35rem; }
+  pre { overflow-wrap: normal; }
+}
+
+.figure { margin: 1.8rem 0; }
+.figcaption { font-family: var(--sans); font-size: 0.78rem; color: var(--muted); margin-top: 0.4rem; }
+
+/* Reveal blocks (native <details>) for model answers and self-checks. */
+details.reveal {
+  border: 1px solid var(--rule); border-radius: 4px; margin: 1.2rem 0; background: #fff;
+}
+details.reveal > summary {
+  cursor: pointer; padding: 0.7rem 1rem; font-family: var(--sans); font-size: 0.88rem;
+  font-weight: 600; color: var(--accent); list-style: none;
+}
+details.reveal > summary::before { content: "▸ "; }
+details.reveal[open] > summary::before { content: "▾ "; }
+details.reveal > :not(summary) { padding: 0 1rem; }
+details.reveal > :last-child { padding-bottom: 1rem; }
+
+/* Quiz component (assets/quiz.js). */
+.quiz { margin: 1.5rem 0; font-family: var(--sans); }
+.quiz-q { border: 1px solid var(--rule); border-radius: 4px; padding: 1rem 1.1rem; margin: 0 0 1.1rem; background: #fff; }
+.quiz-q .stem { font-family: var(--serif); font-size: 1rem; margin: 0 0 0.8rem; }
+.quiz-q .stem .qn { color: var(--accent); font-family: var(--sans); font-size: 0.8rem; font-weight: 600; margin-right: 0.4rem; }
+.quiz-opt {
+  display: block; width: 100%; text-align: left; font: inherit; font-size: 0.9rem;
+  padding: 0.55rem 0.8rem; margin: 0.35rem 0; border: 1px solid var(--rule); border-radius: 4px;
+  background: var(--paper); color: var(--ink); cursor: pointer;
+}
+.quiz-opt:hover:not([aria-disabled="true"]) { border-color: var(--ink); }
+.quiz-opt[aria-disabled="true"] { cursor: default; }
+.quiz-opt.correct { background: var(--ok-soft); border-color: var(--ok); }
+.quiz-opt.wrong { background: var(--bad-soft); border-color: var(--bad); }
+.quiz-feedback { font-size: 0.85rem; margin-top: 0.7rem; line-height: 1.45; }
+.quiz-feedback.ok { color: var(--ok); }
+.quiz-feedback.bad { color: var(--bad); }
+.quiz-score { font-size: 0.9rem; font-weight: 600; margin-top: 0.5rem; }
+
+.next-steps { font-family: var(--sans); font-size: 0.9rem; }
+.next-steps li { margin: 0.3rem 0; }
+
+footer.lesson-foot {
+  margin-top: 3.5rem; padding-top: 1rem; border-top: 1px solid var(--rule);
+  font-family: var(--sans); font-size: 0.8rem; color: var(--muted);
+}
+
+/* Glossary / reference layouts. */
+dl.glossary dt { font-weight: 600; margin-top: 1.1rem; }
+dl.glossary dt code { font-weight: 400; }
+dl.glossary dd { margin: 0.2rem 0 0 0; }
+dl.glossary dd .src { font-family: var(--sans); font-size: 0.75rem; color: var(--muted); }
+.status { font-family: var(--sans); font-size: 0.68rem; text-transform: uppercase; letter-spacing: 0.08em; padding: 0.05rem 0.35rem; border-radius: 3px; margin-left: 0.4rem; vertical-align: middle; }
+.status.deprecated { background: var(--bad-soft); color: var(--bad); }
+.status.current { background: var(--ok-soft); color: var(--ok); }
+
+@media print {
+  html { font-size: 11pt; }
+  body { background: #fff; }
+  main { padding: 0; max-width: none; }
+  main > * { max-width: none; }
+  .quiz, details.reveal > summary::before { display: none; }
+  details.reveal { border: none; }
+  details.reveal > :not(summary) { display: block; }
+  a { color: var(--ink); }
+  h2 { break-after: avoid; }
+  table, pre { break-inside: avoid; }
+  .has-note > .sidenote { position: static; width: auto; }
+}
